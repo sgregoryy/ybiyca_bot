@@ -144,10 +144,14 @@ async def show_channel_tariffs(callback: CallbackQuery, c_id = None):
         return
     
     plans_text = f"📋 <b>Тарифы для канала {channel.name}</b>\n\n"
-    
+
+    MAX_TEXT_LEN = 3800  # запас от лимита Telegram в 4096 символов
     for plan in tariffs:
-        plans_text += f"<b>{plan.name}</b> - {plan.price}₽\n"
-    
+        entry = f"<b>{plan.name}</b> - {plan.price}₽\n"
+        if len(plans_text) + len(entry) > MAX_TEXT_LEN:
+            break
+        plans_text += entry
+
     plans_text += "\nВыберите подходящий тарифный план:"
     
     # Создаем клавиатуру с тарифами

@@ -16,6 +16,7 @@ from src.config import config
 import datetime
 import logging
 import asyncio
+import re
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -85,7 +86,7 @@ async def process_broadcast_message(message: Message, state: FSMContext):
 
     await state.update_data(broadcast_text=broadcast_text)
 
-    await message.answer("📋 Предпросмотр сообщения:\n\n" f"{broadcast_text}", parse_mode="MarkdownV2")
+    await message.answer("📋 Предпросмотр сообщения:\n\n" f"{broadcast_text}", parse_mode="Markdown")
 
     builder = InlineKeyboardBuilder()
     builder.add(
@@ -132,7 +133,8 @@ async def confirm_broadcast(callback: CallbackQuery, state: FSMContext):
                 logger.error(f"Пользователь {user.user_id} заблокировал бота")
                 await UserDAL.mark_inactive(user.user_id)
             elif "retry after" in str(e).lower():
-                retry_time = int("".join(filter(str.isdigit, str(e))))
+                match = re.search(r"retry after (\d+)", str(e), re.IGNORECASE)
+                retry_time = int(match.group(1)) if match else 5
                 logger.error(f"Превышен лимит запросов для {user.user_id}. Ожидание {retry_time} секунд.")
                 await asyncio.sleep(retry_time)
                 try:
@@ -174,13 +176,23 @@ async def manage_tariffs(callback: CallbackQuery):
 
     tariffs_text = f"📝 <b>Управление тарифами</b>\n\n"
 
+    MAX_TEXT_LEN = 3800  # запас от лимита Telegram в 4096 символов
+    shown_count = 0
     for i, plan in enumerate(tariff_plans, 1):
-        tariffs_text += (
+        entry = (
             f"{i}. <b>{plan.name}</b>\n"
             f"   Цена: {plan.price}₽\n"
             f"   Длительность: {plan.duration_days} дней\n"
             f"   Активен: {'✅' if plan.is_active else '❌'}\n\n"
         )
+        if len(tariffs_text) + len(entry) > MAX_TEXT_LEN:
+            break
+        tariffs_text += entry
+        shown_count += 1
+
+    remaining = len(tariff_plans) - shown_count
+    if remaining > 0:
+        tariffs_text += f"… и ещё {remaining} тариф(ов). Полный список — в разделе редактирования."
 
     await callback.message.edit_text(tariffs_text, reply_markup=AdminKeyboard.manage_tariffs_menu(), parse_mode="HTML")
     await callback.answer()
@@ -198,19 +210,29 @@ async def manage_channels(callback: CallbackQuery):
 
     channels_text = f"📝 <b>Управление каналами доступа</b>\n\n"
 
+    MAX_TEXT_LEN = 3800  # запас от лимита Telegram в 4096 символов
     if not channels_with_plans:
         channels_text += "Каналы не найдены. Добавьте первый канал."
     else:
+        shown_count = 0
         for i, (channel, plans) in enumerate(channels_with_plans, 1):
             plan_names = [plan.name for plan in plans]
             plans_text = ", ".join(plan_names) if plan_names else "Нет тарифов"
 
-            channels_text += (
+            entry = (
                 f"{i}. <b>{channel.name}</b>\n"
                 f"   ID: {channel.channel_id}\n"
                 f"   Активен: {'✅' if channel.is_active else '❌'}\n"
                 f"   Тарифы: {plans_text}\n\n"
             )
+            if len(channels_text) + len(entry) > MAX_TEXT_LEN:
+                break
+            channels_text += entry
+            shown_count += 1
+
+        remaining = len(channels_with_plans) - shown_count
+        if remaining > 0:
+            channels_text += f"… и ещё {remaining} канал(ов). Полный список — в разделе редактирования."
 
     await callback.message.edit_text(
         channels_text, reply_markup=AdminKeyboard.manage_channels_menu(), parse_mode="HTML"

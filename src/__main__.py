@@ -6,6 +6,7 @@ import uvicorn
 import aiocron
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import ErrorEvent
 from aiohttp import web
 from fastapi import FastAPI
 
@@ -271,6 +272,24 @@ async def on_startup(bot: Bot):
     logger.info("Бот успешно запущен!")
 
 
+async def global_error_handler(event: ErrorEvent):
+    """Ловит все необработанные исключения, чтобы бот не 'зависал' молча для пользователя"""
+    logger.error(f"Необработанная ошибка при обработке апдейта: {event.exception}", exc_info=event.exception)
+
+    update = event.update
+    try:
+        if update.callback_query:
+            await update.callback_query.answer(
+                "⚠️ Произошла ошибка. Уже разбираемся, попробуйте позже.", show_alert=True
+            )
+        elif update.message:
+            await update.message.answer("⚠️ Произошла ошибка при обработке запроса. Попробуйте позже.")
+    except Exception as notify_error:
+        logger.error(f"Не удалось уведомить пользователя об ошибке: {notify_error}")
+
+    return True
+
+
 async def on_shutdown(bot: Bot):
     """Действия при остановке бота"""
     logger.info("Закрытие соединений с базой данных...")
@@ -329,7 +348,8 @@ async def main():
     
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
-    
+    dp.errors.register(global_error_handler)
+
 
     if config.telegram.require_subscription:
         dp.message.filter(SubscriptionFilter())

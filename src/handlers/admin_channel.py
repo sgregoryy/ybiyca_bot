@@ -25,20 +25,30 @@ async def manage_channels(callback: CallbackQuery):
 
     channels_text = f"📝 <b>Управление каналами доступа</b>\n\n"
 
+    MAX_TEXT_LEN = 3800  # запас от лимита Telegram в 4096 символов
     if not channels_with_plans:
         channels_text += "Каналы не найдены. Добавьте первый канал."
     else:
+        shown_count = 0
         for i, (channel, plans) in enumerate(channels_with_plans, 1):
 
             plan_names = [plan.name for plan in plans]
             plans_text = ", ".join(plan_names) if plan_names else "Нет тарифов"
 
-            channels_text += (
+            entry = (
                 f"{i}. <b>{channel.name}</b>\n"
                 f"   ID: {channel.channel_id}\n"
                 f"   Активен: {'✅' if channel.is_active else '❌'}\n"
                 f"   Тарифы: {plans_text}\n\n"
             )
+            if len(channels_text) + len(entry) > MAX_TEXT_LEN:
+                break
+            channels_text += entry
+            shown_count += 1
+
+        remaining = len(channels_with_plans) - shown_count
+        if remaining > 0:
+            channels_text += f"… и ещё {remaining} канал(ов). Полный список — в разделе редактирования."
 
     await callback.message.edit_text(channels_text, reply_markup=AdminKeyboard.manage_channels_menu())
     await callback.answer()
@@ -56,6 +66,10 @@ async def process_channel_name(message: Message, state: FSMContext):
     if message.from_user.id not in config.telegram.admin_ids:
         return
 
+    if not message.text:
+        await message.answer("Пожалуйста, отправьте название канала текстом:")
+        return
+
     channel_name = message.text.strip()
     if not channel_name:
         await message.answer("Название канала не может быть пустым. Пожалуйста, введите название:")
@@ -70,6 +84,10 @@ async def process_channel_name(message: Message, state: FSMContext):
 @router.message(AdminStates.waiting_for_channel_id)
 async def process_channel_id(message: Message, state: FSMContext):
     if message.from_user.id not in config.telegram.admin_ids:
+        return
+
+    if not message.text:
+        await message.answer("Пожалуйста, введите корректный ID канала (должно быть целое число):")
         return
 
     try:
@@ -92,6 +110,12 @@ async def process_channel_id(message: Message, state: FSMContext):
 @router.message(AdminStates.waiting_for_channel_link)
 async def process_channel_link(message: Message, state: FSMContext):
     if message.from_user.id not in config.telegram.admin_ids:
+        return
+
+    if not message.text:
+        await message.answer(
+            "Ссылка должна начинаться с https://t.me/ или t.me/. Пожалуйста, введите корректную ссылку:"
+        )
         return
 
     channel_link = message.text.strip()
@@ -361,6 +385,10 @@ async def edit_channel_field(callback: CallbackQuery, state: FSMContext):
 async def process_channel_new_value(message: Message, state: FSMContext):
 
     if message.from_user.id not in config.telegram.admin_ids:
+        return
+
+    if not message.text:
+        await message.answer("Пожалуйста, введите корректное значение текстом:")
         return
 
     data = await state.get_data()
