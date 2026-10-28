@@ -114,3 +114,34 @@ async def check_subscriptions_ending_soon(bot: Bot, days_threshold: int = 1):
 
         except Exception as e:
             logger.error(f"Error sending expiration notification to user {user.user_id}: {e}")
+
+
+async def check_warranty_ending(bot: Bot, days: int = 3):
+    """За `days` дней до конца гарантии на ремонт напоминаем клиенту и сотрудникам."""
+    import html
+    from src.db.DALS.admin_ext import AdminStatsDAL, fmt_msk
+    from src.utils.roles import staff_ids
+    from src.utils.repair_notify import open_app_markup
+
+    due = await AdminStatsDAL.warranty_due(days)
+    if not due:
+        return
+    digest = []
+    for repair, warranty in due:
+        date = fmt_msk(warranty.until, "%d.%m.%Y")
+        try:
+            await bot.send_message(
+                repair.tg_user_id,
+                f"🛡 Гарантия на ремонт #{repair.id} ({html.escape(repair.model)}) заканчивается {date}.\n"
+                f"Если телефон ведёт себя странно, напишите мастеру, пока гарантия действует.",
+                parse_mode="HTML", reply_markup=open_app_markup("sub"))
+        except Exception as e:
+            logger.error(f"Не удалось отправить напоминание о гарантии {repair.tg_user_id}: {e}")
+        await AdminStatsDAL.mark_warranty_notified(repair.id)
+        digest.append(f"• #{repair.id} {html.escape(repair.model)}, до {date}")
+    text = "🛡 <b>Гарантия скоро закончится</b>\n" + "\n".join(digest)
+    for admin_id in await staff_ids("repairs"):
+        try:
+            await bot.send_message(admin_id, text, parse_mode="HTML")
+        except Exception as e:
+            logger.error(f"Не удалось отправить сводку по гарантии {admin_id}: {e}")

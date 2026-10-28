@@ -5,6 +5,7 @@ import signal
 import uvicorn
 import aiocron
 from aiogram import Bot, Dispatcher
+from aiogram.types import MenuButtonWebApp, WebAppInfo
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiohttp import web
 from fastapi import FastAPI
@@ -15,14 +16,18 @@ from src.db.DALS.channel import ChannelDAL
 from src.config import config
 from src.db.database import init_db, close_db_connection
 from src.db.DALS.tariff import TariffDAL
-from src.handlers import start, subscription, payment, admin, admin_tariff, admin_channel
+from src.handlers import start, subscription, payment, admin, admin_tariff, admin_channel, services, admin_services, admin_repairs
+from src.handlers import admin_staff, admin_broadcast, promo_user
 from src.payments import stars, cryptobot, tinkoff, youkassa
 from src.utils import join_request
-from src.utils.cron_func import check_expired_subscriptions, check_subscriptions_ending_soon
+from src.utils.cron_func import check_expired_subscriptions, check_subscriptions_ending_soon, check_warranty_ending
 from src.filters.admin import AdminFilter
 from src.filters.sub import SubscriptionFilter
 from src.utils.logging import setup_logging
 from src.webhook import yoo_router, tinkoff_router, cryptobot_router
+from src.webapp import api as webapp_api
+from src.webapp import admin_api as webapp_admin_api
+from src.utils import runtime
 
 
 
@@ -176,9 +181,15 @@ async def init_payment_methods():
     
     logger.info("Методы оплаты инициализированы")
 
+def is_webapp_enabled() -> bool:
+    """Мини-апп работает только по HTTPS (требование Telegram)"""
+    return config.webapp.webhook_base_url.startswith("https://")
+
+
 def is_web_service_needed() -> bool:
     """Проверяет, нужен ли веб-сервис на основе конфигурации"""
     return any([
+        is_webapp_enabled(),
         config.payment.youkassa_enabled,
         config.payment.tinkoff_enabled,
         config.payment.cryptobot_enabled,
@@ -191,6 +202,9 @@ async def create_fastapi_app() -> FastAPI:
         title="Subscription Bot API",
         description="API for Telegram subscription bot",
         version="1.0.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
 
     if config.payment.youkassa_enabled:
@@ -204,6 +218,11 @@ async def create_fastapi_app() -> FastAPI:
     if config.payment.cryptobot_enabled:
         app.include_router(cryptobot_router, prefix="/payments/cryptobot", tags=["CryptoBot"])
         logger.info("CryptoBot платежный роутер подключен")
+
+    if is_webapp_enabled():
+        app.include_router(webapp_api.router, tags=["MiniApp"])
+        app.include_router(webapp_admin_api.router)
+        logger.info("Мини-апп подключен: /app")
 
     @app.get("/health")
     async def health_check():
@@ -261,11 +280,24 @@ async def on_startup(bot: Bot):
     
     logger.info("Инициализация методов оплаты...")
     await init_payment_methods()
+
+    runtime.bot = bot
+    runtime.bot_username = (await bot.get_me()).username
+    webapp_api.bot = bot
+    webapp_api.bot_username = runtime.bot_username
+
+    if is_webapp_enabled():
+        base = config.webapp.webhook_base_url.rstrip("/")
+        await bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text="MOBION", web_app=WebAppInfo(url=f"{base}/app"))
+        )
+        logger.info(f"Кнопка меню мини-аппа установлена: {base}/app")
     
     # Настройка cron-задач
     aiocron.crontab('57 17 * * *', func=lambda: check_expired_subscriptions(bot), start=True)
     aiocron.crontab('57 17 * * *', func=lambda: check_subscriptions_ending_soon(bot, days_threshold=1), start=True)
     aiocron.crontab('57 17 * * *', func=lambda: check_subscriptions_ending_soon(bot, days_threshold=3), start=True)
+    aiocron.crontab('30 6 * * *', func=lambda: check_warranty_ending(bot), start=True)
     
     logger.info("Cron-задачи настроены")
     logger.info("Бот успешно запущен!")
@@ -336,8 +368,10 @@ async def main():
     
 
     dp.include_router(start.router)
+    dp.include_router(promo_user.router)
     dp.include_router(subscription.router)
     dp.include_router(payment.router)
+    dp.include_router(services.router)
     dp.include_router(join_request.router)
     
 
@@ -347,6 +381,10 @@ async def main():
 
     admin_router = admin.router
     dp.include_router(admin_router)
+    dp.include_router(admin_staff.router)
+    dp.include_router(admin_broadcast.router)
+    dp.include_router(admin_services.router)
+    dp.include_router(admin_repairs.router)
     
 
     if config.admin.manage_tariffs_enabled:

@@ -72,7 +72,20 @@ class SubscriptionDAL:
 
 
     @staticmethod
-    async def create_subscription(user_id: int, plan_id: int) -> Tuple[Subscription, TariffPlan]:
+    async def create_subscription(user_id: int, plan_id: int, consume_promo: bool = True) -> Tuple[Subscription, TariffPlan]:
+        """Создать/продлить подписку. После оплаты гасит активированный клиентом промокод."""
+        result = await SubscriptionDAL._create_subscription(user_id, plan_id)
+        if result and consume_promo:
+            try:
+                from src.db.DALS.promo import PromoDAL
+                await PromoDAL.consume_for_db_user(user_id)
+            except Exception as e:  # промокод не должен ломать выдачу подписки
+                import logging
+                logging.getLogger(__name__).error(f"Не удалось погасить промокод: {e}")
+        return result
+
+    @staticmethod
+    async def _create_subscription(user_id: int, plan_id: int) -> Tuple[Subscription, TariffPlan]:
         """
         Создать новую подписку или продлить существующую
         

@@ -171,8 +171,15 @@ class PaymentDAL:
         """
         query = update(Payment).where(Payment.id == payment_id).values(**kwargs).returning(Payment)
 
-        result = await PaymentDAL.db.fetchrow(query)
-        return result[0] if result else None
+        # Заменяем fetchrow на execute
+        result = await PaymentDAL.db.execute(query)
+        
+        # Если нужно получить обновленную запись, делаем дополнительный запрос
+        if result:
+            get_query = select(Payment).where(Payment.id == payment_id)
+            updated_payment = await PaymentDAL.db.fetchrow(get_query)
+            return updated_payment[0] if updated_payment else None
+        return None
 
     @staticmethod
     async def approve_payment(payment_id: int) -> Optional[Tuple[Payment, User, TariffPlan, Currency, PaymentMethod]]:

@@ -175,7 +175,7 @@ class UserDAL:
         Returns:
             User or None if not found
         """
-        query = select(User).where(User.id == user_id)
+        query = select(User).where(User.user_id == user_id)
         result = await UserDAL.db.fetchrow(query)
         return result[0] if result else None
 

@@ -2,6 +2,7 @@ import uuid
 import logging
 from typing import Optional, Dict, Tuple
 
+from src.db.DALS.payment_method import PaymentMethodDAL
 from src.config import config
 
 from src.db.models import TariffPlan
@@ -12,7 +13,7 @@ from src.db.DALS.currency import CurrencyDAL
 
 from datetime import datetime
 from aiogram import Bot
-from aiogram.types import CallbackQuery, InlineKeyboardButton
+from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from yookassa import Configuration, Payment
 
@@ -22,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 async def create_payment(
-    amount: float, user_id: int, plan_id: int, email: str = None, description: str = "Оплата подписки"
+    amount: float, user_id: int, plan_id: int, email: str = 'example@mail.com', description: str = "Оплата подписки"
 ) -> Optional[Dict]:
     """
     Создание платежа в YooKassa
@@ -58,22 +59,22 @@ async def create_payment(
             "metadata": {"user_id": user_id, "plan_id": plan_id},
         }
 
-        if email:
-            payment_data["receipt"] = {
-                "customer": {"email": email},
-                "items": [
-                    {
-                        "description": description,
-                        "quantity": "1",
-                        "amount": {"value": str(amount), "currency": "RUB"},
-                        "vat_code": 1,
-                        "payment_subject": "service",
-                        "payment_mode": "full_prepayment",
-                    }
-                ],
-            }
-        payment_response = Payment.create(payment_data, idempotence_key)
 
+        payment_data["receipt"] = {
+            "customer": {"email": email},
+            "items": [
+                {
+                    "description": description,
+                    "quantity": "1",
+                    "amount": {"value": str(amount), "currency": "RUB"},
+                    "vat_code": 1,
+                    "payment_subject": "service",
+                    "payment_mode": "full_prepayment",
+                }
+            ],
+        }
+        payment_response = Payment.create(payment_data, idempotence_key)
+        logger.info(payment_response.id)
         if payment_response.confirmation and payment_response.confirmation.confirmation_url:
             return {
                 "confirmation_url": payment_response.confirmation.confirmation_url,
@@ -99,6 +100,11 @@ async def process_payment_notification(notification_data: dict) -> bool:
         True если платеж успешно обработан, False в противном случае
     """
     try:
+        from src.payments.service_orders import handle_yookassa_notification
+        service_result = await handle_yookassa_notification(notification_data)
+        if service_result is not None:  # это оплата услуги, а не подписки
+            return service_result
+
         if notification_data.get("event") != "payment.succeeded":
             logger.info(f"Ignoring YooKassa event: {notification_data.get('event')}")
             return False
@@ -150,7 +156,7 @@ async def process_payment_notification(notification_data: dict) -> bool:
                 processed_at=datetime.now(),
             )
 
-        subscription_result = await SubscriptionDAL.create_subscription(int(user_id), int(plan_id))
+        subscription_result = await SubscriptionDAL.create_subscription(int(user.id), int(plan_id))
 
         if subscription_result:
             subscription, plan = subscription_result
@@ -183,42 +189,50 @@ async def process_payment_notification(notification_data: dict) -> bool:
         return False
 
 
-async def yookassa_payment_route(callback: CallbackQuery, plan: TariffPlan, default_currency, final_price):
+async def yookassa_payment_route(callback: Message, plan: TariffPlan, default_currency, final_price, email):
     user = await UserDAL.get_or_create(
         telegram_id=callback.from_user.id,
         username=callback.from_user.username,
         full_name=f"{callback.from_user.first_name} {callback.from_user.last_name or ''}",
     )
 
+    payment_method = await PaymentMethodDAL.get_by_code('youkassa')
+    
     payment_record = await PaymentDAL.create_payment(
-        user_id=user.id, plan_id=plan.id, currency_id=default_currency.id, amount=final_price, payment_method="youkassa"
+        user_id=user.id, plan_id=plan.id, currency_id=default_currency.id, amount=final_price, payment_method_id=payment_method.id
     )
 
-    payment = create_payment(
+    payment_result = await create_payment(
         amount=final_price,
         user_id=callback.from_user.id,
         plan_id=plan.id,
         description=f"Оплата тарифа {plan.name}",
+        email=email
     )
 
-    if hasattr(payment, "id"):
-        await PaymentDAL.update_payment(payment_id=payment_record.id, external_id=payment.id)
-
-    builder = InlineKeyboardBuilder()
-
-    if hasattr(payment.confirmation, "confirmation_url"):
-        payment_url = payment.confirmation_url
-        builder.add(InlineKeyboardButton(text=f"💰 Оплатить {final_price}₽", url=payment_url))
-    else:
-        logger.error(f"Error creating YouKassa payment: {payment}")
+    if not payment_result:
         await callback.answer("Ошибка при создании платежа. Попробуйте позже.", show_alert=True)
+        await PaymentDAL.cancel_payment(payment_record.id)
         return
 
+    # Properly handle the result as a dictionary
+    if "payment_id" in payment_result:
+        r = await PaymentDAL.update_payment(payment_id=payment_record.id, external_id=payment_result['payment_id'])
+        logger.info(f'result {r.external_id}')
+        payment_url = payment_result["confirmation_url"]
+        
+    else:
+        logger.error(f"Error creating YouKassa payment: {payment_result}")
+        await callback.answer("Ошибка при создании платежа. Попробуйте позже.", show_alert=True)
+        await PaymentDAL.cancel_payment(payment_record.id)
+        return
+    builder = InlineKeyboardBuilder()
+    builder.add(InlineKeyboardButton(text=f"💰 Оплатить {final_price}₽", url=payment_url))
     builder.add(InlineKeyboardButton(text="❌ Отменить", callback_data="cancel_payment"))
 
     builder.adjust(1)
 
-    await callback.message.edit_text(
+    await callback.answer(
         f"💰 <b>Оплата через ЮKassa</b>\n\n"
         f"Тариф: <b>{plan.name}</b>\n"
         f"Сумма к оплате: <b>{final_price}₽</b>\n\n"

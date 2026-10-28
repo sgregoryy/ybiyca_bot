@@ -336,3 +336,9 @@ class ChannelDAL:
 
         result = await ChannelDAL.db.fetch(query)
         return [row[0] for row in result]
+
+    @staticmethod
+    async def get_plans_for_channel(channel_id: int) -> List[TariffPlan]:
+        """Тарифы канала (метод вызывался в admin_channel.py, но не был реализован)."""
+        rows = await ChannelDAL.db.fetch(select(TariffPlan).where(TariffPlan.channel_id == channel_id).order_by(TariffPlan.id))
+        return [r[0] for r in rows]

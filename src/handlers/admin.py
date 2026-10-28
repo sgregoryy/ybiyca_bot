@@ -16,6 +16,9 @@ from src.config import config
 import datetime
 import logging
 import asyncio
+import json
+import os
+import re
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -23,6 +26,53 @@ logger = logging.getLogger(__name__)
 router.message.filter(AdminFilter())
 router.callback_query.filter(AdminFilter())
 
+# Путь к файлу с данными спонсорского канала
+SPONSOR_CHANNEL_FILE = "sponsor_channel.json"
+
+def load_sponsor_channel_data():
+    """Загружает данные спонсорских каналов из файла"""
+    try:
+        if os.path.exists(SPONSOR_CHANNEL_FILE):
+            with open(SPONSOR_CHANNEL_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                # Если старый формат (один канал) - преобразуем в список
+                if isinstance(data, dict) and data.get('channel_id'):
+                    return [data]
+                elif isinstance(data, list):
+                    return data
+                else:
+                    return []
+        else:
+            # Возвращаем данные из конфига по умолчанию как список
+            if config.telegram.sponsor_channel_id:
+                return [{
+                    "channel_id": config.telegram.sponsor_channel_id,
+                    "channel_link": config.telegram.sponsor_channel_link,
+                    "channel_name": "Спонсорский канал"
+                }]
+            else:
+                return []
+    except Exception as e:
+        logger.error(f"Ошибка загрузки данных спонсорских каналов: {e}")
+        return []
+
+def save_sponsor_channel_data(data):
+    """Сохраняет данные спонсорских каналов в файл (всегда список)"""
+    try:
+        # Убеждаемся что сохраняем список
+        if not isinstance(data, list):
+            data = [data] if data else []
+        
+        with open(SPONSOR_CHANNEL_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception as e:
+        logger.error(f"Ошибка сохранения данных спонсорских каналов: {e}")
+        return False
+
+def get_current_sponsor_channel():
+    """Получает текущие данные спонсорского канала"""
+    return load_sponsor_channel_data()
 
 @router.message(Command("admin"))
 async def cmd_admin(message: Message):
@@ -64,103 +114,6 @@ async def show_statistics(callback: CallbackQuery):
 
     await callback.message.edit_text(stats_text, reply_markup=AdminKeyboard.admin_menu(), parse_mode="HTML")
     await callback.answer()
-
-
-@router.callback_query(F.data == "admin:broadcast")
-async def start_broadcast(callback: CallbackQuery, state: FSMContext):
-    """Запуск процесса рассылки сообщений"""
-    await state.set_state(AdminStates.waiting_for_broadcast_message)
-    await callback.message.answer("📨 Отправьте сообщение, которое хотите разослать всем пользователям.\n")
-    await callback.answer()
-
-
-@router.message(AdminStates.waiting_for_broadcast_message)
-async def process_broadcast_message(message: Message, state: FSMContext):
-    """Обработка сообщения для рассылки"""
-    broadcast_text = message.md_text or message.caption
-
-    if not broadcast_text:
-        await message.answer("Пожалуйста, отправьте текстовое сообщение для рассылки")
-        return
-
-    await state.update_data(broadcast_text=broadcast_text)
-
-    await message.answer("📋 Предпросмотр сообщения:\n\n" f"{broadcast_text}", parse_mode="MarkdownV2")
-
-    builder = InlineKeyboardBuilder()
-    builder.add(
-        InlineKeyboardButton(text="✅ Отправить всем", callback_data="broadcast:confirm"),
-        InlineKeyboardButton(text="❌ Отменить", callback_data="broadcast:cancel"),
-    )
-    builder.adjust(1)
-
-    await message.answer("Выберите действие с сообщением рассылки:", reply_markup=builder.as_markup())
-
-
-@router.callback_query(F.data == "broadcast:confirm")
-async def confirm_broadcast(callback: CallbackQuery, state: FSMContext):
-    """Подтверждение и отправка рассылки"""
-    data = await state.get_data()
-    broadcast_text = data.get("broadcast_text")
-
-    if not broadcast_text:
-        await callback.answer("Ошибка: текст рассылки не найден", show_alert=True)
-        await state.clear()
-        return
-
-    await callback.answer("Начинаем рассылку сообщений...")
-
-    progress_message = await callback.message.answer("📨 Начинаем рассылку сообщений...")
-
-    users = await UserDAL.get_active_users()
-    total_users = len(users)
-    success_count = 0
-
-    for i, user in enumerate(users, 1):
-        try:
-            if i % 10 == 0 or i == total_users:
-                await progress_message.edit_text(
-                    f"📨 Отправка сообщений... {i}/{total_users} ({(i/total_users*100):.1f}%)"
-                )
-
-            await callback.bot.send_message(chat_id=user.user_id, text=broadcast_text, parse_mode="Markdown")
-            success_count += 1
-
-            await asyncio.sleep(0.05)
-        except Exception as e:
-            if "Forbidden" in str(e):
-                logger.error(f"Пользователь {user.user_id} заблокировал бота")
-                await UserDAL.mark_inactive(user.user_id)
-            elif "retry after" in str(e).lower():
-                retry_time = int("".join(filter(str.isdigit, str(e))))
-                logger.error(f"Превышен лимит запросов для {user.user_id}. Ожидание {retry_time} секунд.")
-                await asyncio.sleep(retry_time)
-                try:
-                    await callback.bot.send_message(chat_id=user.user_id, text=broadcast_text, parse_mode="Markdown")
-                    success_count += 1
-                except Exception as inner_e:
-                    logger.error(
-                        f"Не удалось отправить сообщение пользователю {user.user_id} после ожидания: {inner_e}"
-                    )
-            else:
-                logger.error(f"Не удалось отправить сообщение пользователю {user.user_id}: {e}")
-
-    await state.clear()
-
-    await progress_message.edit_text(
-        f"✅ Рассылка завершена.\n" f"Сообщение доставлено {success_count} из {total_users} пользователей."
-    )
-
-    await callback.message.edit_text("👑 Панель администратора", reply_markup=AdminKeyboard.admin_menu())
-
-
-@router.callback_query(F.data == "broadcast:cancel")
-async def cancel_broadcast(callback: CallbackQuery, state: FSMContext):
-    """Отмена рассылки"""
-    await state.clear()
-    await callback.answer("Рассылка отменена")
-
-    await callback.message.edit_text("👑 Панель администратора", reply_markup=AdminKeyboard.admin_menu())
 
 
 @router.callback_query(F.data == "admin:manage_tariffs")
@@ -218,6 +171,125 @@ async def manage_channels(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.data == "admin:sponsor_channel")
+async def manage_sponsor_channel(callback: CallbackQuery):
+    """Управление спонсорскими каналами"""
+    sponsor_data = load_sponsor_channel_data()  # Теперь всегда список
+    
+    sponsor_text = f"📺 <b>Управление спонсорскими каналами</b>\n\n"
+    
+    if not sponsor_data:
+        sponsor_text += "Спонсорские каналы не найдены."
+    else:
+        for i, channel in enumerate(sponsor_data, 1):
+            sponsor_text += (
+                f"{i}. <b>{channel.get('channel_name', 'Без названия')}</b>\n"
+                f"   ID: {channel.get('channel_id', 'Не указан')}\n"
+                f"   Ссылка: {channel.get('channel_link', 'Не указана')}\n\n"
+            )
+    
+    await callback.message.edit_text(
+        sponsor_text, 
+        reply_markup=AdminKeyboard.sponsor_channels_menu(), 
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "sponsor:add")
+async def add_sponsor_channel(callback: CallbackQuery, state: FSMContext):
+    """Добавление спонсорского канала"""
+    await state.set_state(AdminStates.waiting_for_sponsor_name)
+    await callback.message.answer("📝 Введите название спонсорского канала:")
+    await callback.answer()
+
+@router.message(AdminStates.waiting_for_sponsor_name)
+async def process_sponsor_name_new(message: Message, state: FSMContext):
+    if message.from_user.id not in config.telegram.admin_ids:
+        return
+    
+    await state.update_data(channel_name=message.text.strip())
+    await state.set_state(AdminStates.waiting_for_sponsor_id_new)
+    await message.answer("🆔 Введите ID канала (с -100 в начале \nПример id 1111111, ввести -1001111111):")
+
+@router.message(AdminStates.waiting_for_sponsor_id_new)
+async def process_sponsor_id_new(message: Message, state: FSMContext):
+    if message.from_user.id not in config.telegram.admin_ids:
+        return
+    
+    try:
+        channel_id = int(message.text.strip())
+        await state.update_data(channel_id=channel_id)
+        await state.set_state(AdminStates.waiting_for_sponsor_link_new)
+        await message.answer("🔗 Введите ссылку на канал:")
+    except ValueError:
+        await message.answer("❌ ID должен быть числом:")
+
+@router.message(AdminStates.waiting_for_sponsor_link_new)
+async def process_sponsor_link_new(message: Message, state: FSMContext):
+    if message.from_user.id not in config.telegram.admin_ids:
+        return
+    
+    link = message.text.strip()
+    if not link.startswith(('https://t.me/', 'http://t.me/', 't.me/')):
+        await message.answer("❌ Ссылка должна начинаться с t.me/")
+        return
+    
+    if not link.startswith('http'):
+        link = 'https://' + link
+    
+    # Сохраняем канал
+    data = await state.get_data()
+    sponsor_data = load_sponsor_channel_data()  # Уже список
+    
+    new_channel = {
+        "channel_name": data['channel_name'],
+        "channel_id": data['channel_id'],
+        "channel_link": link
+    }
+    
+    sponsor_data.append(new_channel)
+    
+    if save_sponsor_channel_data(sponsor_data):
+        await state.clear()
+        await message.answer(f"✅ Спонсорский канал '{new_channel['channel_name']}' добавлен!")
+    else:
+        await message.answer("❌ Ошибка при сохранении")
+        
+
+@router.callback_query(F.data == "sponsor:list_delete")
+async def list_sponsors_for_delete(callback: CallbackQuery):
+    """Список спонсорских каналов для удаления"""
+    sponsor_data = load_sponsor_channel_data()  # Уже список
+    
+    if not sponsor_data:
+        await callback.answer("Нет каналов для удаления", show_alert=True)
+        return
+    
+    text = "🗑 <b>Выберите канал для удаления:</b>\n\n"
+    
+    await callback.message.edit_text(
+        text,
+        reply_markup=AdminKeyboard.delete_sponsors_list(sponsor_data),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+@router.callback_query(F.data.startswith("delete_sponsor:"))
+async def delete_sponsor_channel(callback: CallbackQuery):
+    """Удаление спонсорского канала"""
+    channel_index = int(callback.data.split(":")[1])
+    sponsor_data = load_sponsor_channel_data()  # Уже список
+    
+    if 0 <= channel_index < len(sponsor_data):
+        deleted_channel = sponsor_data.pop(channel_index)
+        if save_sponsor_channel_data(sponsor_data):
+            await callback.answer(f"Канал '{deleted_channel['channel_name']}' удален", show_alert=True)
+            await manage_sponsor_channel(callback)
+        else:
+            await callback.answer("Ошибка при удалении", show_alert=True)
+
+
 @router.callback_query(F.data == "admin:back_to_menu")
 async def back_to_admin_menu(callback: CallbackQuery):
     await callback.message.edit_text("👑 Панель администратора", reply_markup=AdminKeyboard.admin_menu())
@@ -272,4 +344,4 @@ async def save_welcome_message(message: Message, state: FSMContext):
     await message.answer(
         f"✅ Приветственное сообщение успешно изменено!\n\n"
         f"Новое сообщение:\n{new_message}"
-    )
+    )
