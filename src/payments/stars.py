@@ -30,7 +30,8 @@ async def process_stars_payment(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Тарифный план не найден", show_alert=True)
         return
 
-    stars_amount = int(plan.price / 5)
+    from src.db.DALS.promo import PromoDAL
+    stars_amount = max(int(await PromoDAL.price_for_user(callback.from_user.id, plan.price) / 5), 1)
 
     price = [LabeledPrice(label=plan.name, amount=stars_amount)]
 

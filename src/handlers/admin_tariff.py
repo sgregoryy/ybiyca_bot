@@ -177,7 +177,7 @@ async def edit_tariff(callback: CallbackQuery, state: FSMContext, t_id = None):
         InlineKeyboardButton(
             text=f"Активность: {'Вкл ✅' if tariff.is_active else 'Выкл ❌'}", callback_data="tariff:field:active"
         ),
-        InlineKeyboardButton(text="Удалить тариф", callback_data="tariff:delete"),
+        # InlineKeyboardButton(text="Удалить тариф", callback_data="tariff:delete"),
         InlineKeyboardButton(text="◀️ Назад", callback_data="tariff:list_edit"),
     )
     builder.adjust(1)

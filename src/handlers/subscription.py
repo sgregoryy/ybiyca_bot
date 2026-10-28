@@ -1,9 +1,10 @@
-from aiogram import Router, F
+import re
+from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from datetime import datetime
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from aiogram.types import InlineKeyboardButton
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.filters.sub import SubscriptionFilter
 from src.db.models import Channel, TariffPlan
@@ -24,6 +25,7 @@ from src.payments.youkassa import yookassa_payment_route
 from src.payments.stars import process_stars_payment
 
 from src.keyboards.inline import AdminKeyboard
+from src.db.DALS.promo import PromoDAL, apply_discount
 from src.config import config
 
 import logging
@@ -240,15 +242,24 @@ async def process_plan_selection(callback: CallbackQuery, state: FSMContext):
     await state.update_data(selected_plan_id=plan_id)
 
     if len(enabled_methods) > 1:
+        promo = await PromoDAL.get_active_for_user(callback.from_user.id)
+        if promo:
+            price_line = (f"<b>{apply_discount(promo, plan.price):g}₽</b> "
+                          f"(<s>{plan.price:g}₽</s>, промокод {promo.code})")
+        else:
+            price_line = f"<b>{plan.price}₽</b>"
         methods_text = (
             f"Вы выбрали тариф: <b>{plan.name}</b> для канала <b>{channel.name}</b>\n\n"
-            f"Сумма к оплате: <b>{plan.price}₽</b>\n\n"
+            f"Сумма к оплате: {price_line}\n\n"
             f"Выберите способ оплаты:"
         )
+        base_markup = SubscriptionKeyboard.payment_methods(enabled_methods)
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            *base_markup.inline_keyboard,
+            [InlineKeyboardButton(text="🎟 У меня есть промокод", callback_data=f"promo:ask:{plan_id}")],
+        ])
 
-        await callback.message.edit_text(
-            methods_text, reply_markup=SubscriptionKeyboard.payment_methods(enabled_methods), parse_mode="HTML"
-        )
+        await callback.message.edit_text(methods_text, reply_markup=markup, parse_mode="HTML")
     else:
         payment_method = enabled_methods[0]
         await process_payment_method(callback, state, payment_method.code)
@@ -302,7 +313,8 @@ async def process_payment_method(callback: CallbackQuery, state: FSMContext, met
 
     await state.update_data(selected_method_id=payment_method.id, selected_currency_id=default_currency.id)
 
-    final_price = await PaymentMethodDAL.calculate_price_with_method(plan.price, payment_method.id)
+    final_price = await PaymentMethodDAL.calculate_price_with_method(
+        await PromoDAL.price_for_user(callback.from_user.id, plan.price), payment_method.id)
 
     if method_code == "manual":
         await process_manual_payment(callback, state, plan, channel, payment_method, default_currency, final_price)
@@ -345,6 +357,7 @@ async def process_manual_payment(
     await callback.message.edit_text(
         payment_text, reply_markup=SubscriptionKeyboard.back_to_tariffs(channel.id), parse_mode="HTML"
     )
+
 
 @router.callback_query(F.data.startswith('back_to_tariffs:'))
 async def handle_back_to_tariffs(call: CallbackQuery):
@@ -438,7 +451,8 @@ async def process_payment_screenshot(message: Message, state: FSMContext):
         await state.clear()
         return
 
-    final_price = await PaymentMethodDAL.calculate_price_with_method(plan.price, payment_method.id)
+    final_price = await PaymentMethodDAL.calculate_price_with_method(
+        await PromoDAL.price_for_user(message.from_user.id, plan.price), payment_method.id)
 
     payment = await PaymentDAL.create_payment(
         user_id=user.id,
@@ -624,4 +638,4 @@ async def show_info(message: Message):
         for method in available_methods:
             info_text += f"- {method}\n"
 
-    await message.answer(info_text, parse_mode="HTML")
+    await message.answer(info_text, parse_mode="HTML")

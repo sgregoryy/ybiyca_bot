@@ -5,6 +5,7 @@ from src.filters.admin import AdminFilter
 from src.db.DALS.payment import PaymentDAL
 from src.db.DALS.subscription import SubscriptionDAL
 from src.config import config
+from src.utils import audit
 import logging
 
 router = Router()
@@ -34,6 +35,8 @@ async def approve_payment(callback: CallbackQuery):
         return
     
     subscription, plan = subscription_result
+    aid, aname = audit.who(callback.from_user)
+    await audit.log(aid, "Подтвердил оплату подписки", f"платёж #{payment.id}", f"{user.full_name}: {plan.name}, {payment.amount:g}", aname)
     
     channel = await ChannelDAL.get_by_id(plan.channel_id)
     
@@ -80,6 +83,8 @@ async def reject_payment(callback: CallbackQuery):
     
     payment, user, plan, currency, payment_method = result
     
+    aid, aname = audit.who(callback.from_user)
+    await audit.log(aid, "Отклонил оплату подписки", f"платёж #{payment.id}", f"{user.full_name}: {plan.name}, {payment.amount:g}", aname)
     await callback.bot.send_message(
         chat_id=user.user_id,
         text=(
@@ -101,4 +106,4 @@ async def reject_payment(callback: CallbackQuery):
             f"📋 Тариф: {plan.name}\n"
             f"🆔 ID платежа: {payment.id}"
         ), parse_mode='HTML'
-    )
+    )

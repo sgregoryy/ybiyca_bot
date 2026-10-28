@@ -43,6 +43,11 @@ async def process_crypto_payment(payload):
     try:
         logger.info(f"Processing cryptobot webhook: {payload}")
 
+        from src.payments.service_orders import handle_crypto_notification
+        service_result = await handle_crypto_notification(payload)
+        if service_result is not None:  # это оплата услуги, а не подписки
+            return service_result
+
         if payload["status"] == "paid":
             custom_payload = payload["payload"]
             user_id_str, payment_id_str = custom_payload.split(":")

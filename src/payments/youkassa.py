@@ -101,6 +101,11 @@ async def process_payment_notification(notification_data: dict) -> bool:
         True если платеж успешно обработан, False в противном случае
     """
     try:
+        from src.payments.service_orders import handle_yookassa_notification
+        service_result = await handle_yookassa_notification(notification_data)
+        if service_result is not None:  # это оплата услуги, а не подписки
+            return service_result
+
         if notification_data.get("event") != "payment.succeeded":
             logger.info(f"Ignoring YooKassa event: {notification_data.get('event')}")
             return False

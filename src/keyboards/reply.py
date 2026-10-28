@@ -15,7 +15,8 @@ class MainKeyboard:
         else:
             builder.add(KeyboardButton(text="📺 Подписка"))
 
+        builder.add(KeyboardButton(text="🧩 Услуги"))
         builder.add(KeyboardButton(text="ℹ️ Информация"))
 
-        builder.adjust(2, 1)
+        builder.adjust(2, 2)
         return builder.as_markup(resize_keyboard=True)

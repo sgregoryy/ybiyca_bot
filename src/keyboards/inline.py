@@ -167,8 +167,20 @@ class AdminKeyboard:
             InlineKeyboardButton(text="📊 Статистика", callback_data="admin:statistics"),
             InlineKeyboardButton(text="📨 Рассылка", callback_data="admin:broadcast"),
             InlineKeyboardButton(text="📝 Изменить приветствие", callback_data="edit_welcome_message"),
+            InlineKeyboardButton(text="📺 Спонсорский канал", callback_data="admin:sponsor_channel"),  # НОВАЯ КНОПКА
         )
         logger.info(config.admin.manage_tariffs_enabled)
+        builder.add(InlineKeyboardButton(text="🧩 Услуги и доступы", callback_data="admin:services"))
+        builder.add(InlineKeyboardButton(text="🔧 Ремонты", callback_data="admin:repairs"))
+        builder.add(
+            InlineKeyboardButton(text="🔍 Клиенты", callback_data="usr:menu"),
+            InlineKeyboardButton(text="⏳ Истекающие подписки", callback_data="exp:menu"),
+            InlineKeyboardButton(text="🎟 Промокоды", callback_data="promo:menu"),
+            InlineKeyboardButton(text="💰 Финансы", callback_data="fin:menu"),
+            InlineKeyboardButton(text="👥 Команда и роли", callback_data="team:menu"),
+            InlineKeyboardButton(text="📜 Журнал действий", callback_data="audit:l:0"),
+        )
+
         if config.admin.manage_tariffs_enabled:
             builder.add(InlineKeyboardButton(text="📝 Управление тарифами", callback_data="admin:manage_tariffs"))
 
@@ -177,12 +189,24 @@ class AdminKeyboard:
 
         builder.adjust(1)
         return builder.as_markup()
-
+    
+    @staticmethod
+    def sponsor_channel_menu():
+        """Клавиатура для управления спонсорским каналом"""
+        builder = InlineKeyboardBuilder()
+        builder.add(
+            InlineKeyboardButton(text="🆔 Изменить ID", callback_data="sponsor:edit_id"),
+            InlineKeyboardButton(text="🔗 Изменить ссылку", callback_data="sponsor:edit_link"),
+            InlineKeyboardButton(text="◀️ Назад", callback_data="admin:back_to_menu"),
+        )
+        builder.adjust(1)
+        return builder.as_markup()
+    
     @staticmethod
     def manage_tariffs_menu():
         builder = InlineKeyboardBuilder()
         builder.add(
-            InlineKeyboardButton(text="➕ Добавить тариф", callback_data="tariff:add"),
+            # InlineKeyboardButton(text="➕ Добавить тариф", callback_data="tariff:add"),
             InlineKeyboardButton(text="✏️ Редактировать тарифы", callback_data="tariff:list_edit"),
             InlineKeyboardButton(text="◀️ Назад", callback_data="admin:back_to_menu"),
         )
@@ -205,3 +229,42 @@ class AdminKeyboard:
         )
         builder.adjust(1)
         return builder.as_markup()
+
+    @staticmethod
+    def sponsor_channels_menu():
+        """Клавиатура для управления спонсорскими каналами"""
+        builder = InlineKeyboardBuilder()
+        builder.add(
+            InlineKeyboardButton(text="➕ Добавить канал", callback_data="sponsor:add"),
+            InlineKeyboardButton(text="🗑 Удалить канал", callback_data="sponsor:list_delete"),
+            InlineKeyboardButton(text="◀️ Назад", callback_data="admin:back_to_menu"),
+        )
+        builder.adjust(1)
+        return builder.as_markup()
+
+    @staticmethod
+    def delete_sponsors_list(channels):
+        """Клавиатура со списком спонсорских каналов для удаления"""
+        builder = InlineKeyboardBuilder()
+        
+        for i, channel in enumerate(channels):
+            builder.add(
+                InlineKeyboardButton(
+                    text=f"🗑 {channel.get('channel_name', 'Канал')}", 
+                    callback_data=f"delete_sponsor:{i}"
+                )
+            )
+        
+        builder.add(InlineKeyboardButton(text="◀️ Назад", callback_data="admin:sponsor_channel"))
+        builder.adjust(1)
+        return builder.as_markup()
+
+class WebAppKeyboard:
+    @staticmethod
+    def open_app():
+        from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+        from src.config import config
+        base = config.webapp.webhook_base_url.rstrip("/")
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="📱 Открыть мини-апп", web_app=WebAppInfo(url=f"{base}/app"))
+        ]])
