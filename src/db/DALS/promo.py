@@ -106,28 +106,37 @@ class PromoDAL:
     @staticmethod
     async def activate(tg_user_id: int, code: str) -> Tuple[bool, str, Optional[PromoCode]]:
         """Проверяет код и резервирует скидку для клиента на RESERVE_HOURS часов."""
-        promo = await PromoDAL.get_by_code(code)
+        code = normalize(code)
         now = datetime.now()
-        if not promo or not promo.is_active:
-            return False, "Такого промокода нет или он отключён.", None
-        if promo.valid_until and promo.valid_until < now:
-            return False, "Срок действия промокода истёк.", None
-        already = await PromoDAL.db.fetchval(select(func.count()).select_from(PromoRedemption).where(
-            and_(PromoRedemption.promo_id == promo.id, PromoRedemption.tg_user_id == tg_user_id,
-                 PromoRedemption.status == "used")))
-        if already:
-            return False, "Вы уже использовали этот промокод.", None
-        if promo.max_uses:
-            used, reserved = await PromoDAL.usage(promo.id, exclude_tg=tg_user_id)
-            if used + reserved >= promo.max_uses:
-                return False, "Лимит использований этого промокода исчерпан.", None
-        # у клиента может быть только одна активная скидка: заменяем прежнюю
-        await PromoDAL.db.execute(delete(PromoRedemption).where(
-            and_(PromoRedemption.tg_user_id == tg_user_id, PromoRedemption.status == "active")))
         async with PromoDAL.db.session() as session:
-            session.add(PromoRedemption(promo_id=promo.id, tg_user_id=tg_user_id, status="active",
-                                        created_at=now, expires_at=now + timedelta(hours=RESERVE_HOURS)))
-            await session.commit()
+            async with session.begin():
+                # Serialize activations of this promo, including all of its reserved slots.
+                promo = (await session.execute(select(PromoCode).where(
+                    PromoCode.code == code).with_for_update())).scalar_one_or_none()
+                if not promo or not promo.is_active:
+                    return False, "Такого промокода нет или он отключён.", None
+                if promo.valid_until and promo.valid_until < now:
+                    return False, "Срок действия промокода истёк.", None
+                already = (await session.execute(select(func.count()).select_from(PromoRedemption).where(
+                    PromoRedemption.promo_id == promo.id, PromoRedemption.tg_user_id == tg_user_id,
+                    PromoRedemption.status == "used"))).scalar_one()
+                if already:
+                    return False, "Вы уже использовали этот промокод.", None
+                if promo.max_uses:
+                    used = (await session.execute(select(func.count()).select_from(PromoRedemption).where(
+                        PromoRedemption.promo_id == promo.id, PromoRedemption.status == "used"))).scalar_one()
+                    reserved = (await session.execute(select(func.count()).select_from(PromoRedemption).where(
+                        PromoRedemption.promo_id == promo.id, PromoRedemption.status == "active",
+                        PromoRedemption.expires_at > now,
+                        PromoRedemption.tg_user_id != tg_user_id))).scalar_one()
+                    if used + reserved >= promo.max_uses:
+                        return False, "Лимит использований этого промокода исчерпан.", None
+                await session.execute(delete(PromoRedemption).where(
+                    PromoRedemption.tg_user_id == tg_user_id,
+                    PromoRedemption.status == "active"))
+                session.add(PromoRedemption(promo_id=promo.id, tg_user_id=tg_user_id,
+                                            status="active", created_at=now,
+                                            expires_at=now + timedelta(hours=RESERVE_HOURS)))
         return True, "ok", promo
 
     @staticmethod

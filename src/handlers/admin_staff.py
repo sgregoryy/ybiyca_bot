@@ -1,3 +1,4 @@
+from src.utils.subscription_clock import subscription_now
 """Админ-панель: клиенты, истекающие подписки, промокоды, финансы, команда, журнал."""
 import asyncio
 import html
@@ -116,7 +117,7 @@ async def _user_card(tg_id: int):
              f"🆔 <code>{u.user_id}</code> · <a href=\"tg://user?id={u.user_id}\">написать</a>",
              f"📅 В боте с {u.created_at.strftime('%d.%m.%Y') if u.created_at else '—'}"]
     if ov["sub_active"]:
-        left = max((sub.end_date - datetime.now()).days, 0)
+        left = max((sub.end_date - subscription_now()).days, 0)
         lines.append(f"✅ Подписка: <b>{esc(plan.name)}</b> до {sub.end_date.strftime('%d.%m.%Y')} (ещё {left} дн.)")
     elif sub:
         lines.append(f"⌛ Подписка «{esc(plan.name)}» закончилась {sub.end_date.strftime('%d.%m.%Y')}")
@@ -208,11 +209,34 @@ async def user_plans(callback: CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("usr:give:"), USERS)
-async def user_give(callback: CallbackQuery):
+async def user_give_days(callback: CallbackQuery):
+    """Шаг 2 выдачи подарка: выбор срока."""
     _, _, tg, plan_id = callback.data.split(":")
+    plan = await TariffDAL.get_by_id(int(plan_id))
+    if not plan:
+        await callback.answer("Тариф не найден", show_alert=True)
+        return
+    rows = [[btn(f"По тарифу ({plan.duration_days} дн.)", f"usr:giveD:{tg}:{plan_id}:0")],
+            [btn("7 дн.", f"usr:giveD:{tg}:{plan_id}:7"), btn("14 дн.", f"usr:giveD:{tg}:{plan_id}:14"),
+             btn("30 дн.", f"usr:giveD:{tg}:{plan_id}:30")],
+            [btn("✏️ Своё число дней", f"usr:giveown:{tg}:{plan_id}")],
+            [btn("◀️ Назад", f"usr:plans:{tg}")]]
+    await callback.message.edit_text(f"🎁 «{esc(plan.name)}» — на сколько дней выдать?", parse_mode="HTML",
+                                     reply_markup=kb(rows))
+    await callback.answer()
+
+
+async def _do_give(bot, aid: int, aname: str, tg: int, plan_id: int, days):
+    end, name = await admin_ops.grant_plan(bot, aid, tg, plan_id, aname, days or None)
+    return end, name
+
+
+@router.callback_query(F.data.startswith("usr:giveD:"), USERS)
+async def user_give(callback: CallbackQuery):
+    _, _, tg, plan_id, days = callback.data.split(":")
     aid, aname = _actor(callback)
     try:
-        end, name = await admin_ops.grant_plan(callback.bot, aid, int(tg), int(plan_id), aname)
+        end, name = await _do_give(callback.bot, aid, aname, int(tg), int(plan_id), int(days))
     except OpError as e:
         await callback.answer(str(e), show_alert=True)
         return
@@ -220,10 +244,41 @@ async def user_give(callback: CallbackQuery):
     await _refresh_card(callback, int(tg))
 
 
+@router.callback_query(F.data.startswith("usr:giveown:"), USERS)
+async def user_give_own_ask(callback: CallbackQuery, state: FSMContext):
+    _, _, tg, plan_id = callback.data.split(":")
+    await state.set_state(AdminStates.waiting_for_gift_days)
+    await state.update_data(tg=int(tg), plan_id=int(plan_id))
+    await callback.message.answer("На сколько дней выдать подарок? Введите число от 1 до 3650:")
+    await callback.answer()
+
+
+@router.message(AdminStates.waiting_for_gift_days, USERS)
+async def user_give_own(message: Message, state: FSMContext):
+    try:
+        days = int((message.text or "").strip())
+    except ValueError:
+        await message.answer("Введите целое число дней, например 14")
+        return
+    if not 1 <= days <= 3650:
+        await message.answer("Срок должен быть от 1 до 3650 дней. Введите число ещё раз:")
+        return
+    data = await state.get_data()
+    await state.clear()
+    aid, aname = _actor(message)
+    try:
+        await _do_give(message.bot, aid, aname, data["tg"], data["plan_id"], days)
+    except OpError as e:
+        await message.answer(f"❌ {e}")
+        return
+    text, markup = await _user_card(data["tg"])
+    await message.answer(f"✅ Выдано на {days} дн.\n\n" + text, parse_mode="HTML", reply_markup=markup)
+
+
 @router.callback_query(F.data.startswith("usr:rev:"), USERS)
 async def user_revoke_ask(callback: CallbackQuery):
     tg = callback.data.split(":")[2]
-    await callback.message.edit_text("⛔️ Отозвать подписку? Клиент будет удалён из канала.",
+    await callback.message.edit_text("⛔️ Отозвать подписку? Клиент будет удалён из канала и не сможет вернуться по ссылке, пока ему не выдадут или не оплатят подписку заново.",
                                      reply_markup=kb([[btn("Да, отозвать", f"usr:revy:{tg}")], [btn("Отмена", f"usr:v:{tg}")]]))
     await callback.answer()
 
@@ -233,11 +288,15 @@ async def user_revoke(callback: CallbackQuery):
     tg = int(callback.data.split(":")[2])
     aid, aname = _actor(callback)
     try:
-        await admin_ops.revoke(callback.bot, aid, tg, aname)
+        failed = await admin_ops.revoke(callback.bot, aid, tg, aname)
     except OpError as e:
         await callback.answer(str(e), show_alert=True)
         return
-    await callback.answer("Подписка отозвана")
+    if failed:
+        await callback.answer("Подписка отозвана, но убрать клиента из канала не удалось: " + ", ".join(failed)
+                              + ". Проверьте права бота и удалите вручную.", show_alert=True)
+    else:
+        await callback.answer("Подписка отозвана, клиент удалён из канала")
     await _refresh_card(callback, tg)
 
 
@@ -537,19 +596,36 @@ async def team_add(callback: CallbackQuery, state: FSMContext):
 @router.message(AdminStates.waiting_for_staff_id, TEAM)
 async def team_got_id(message: Message, state: FSMContext):
     uid, name = None, None
+    # aiogram 3: forward_origin (MessageOriginUser / MessageOriginHiddenUser / ...)
     origin = getattr(message, "forward_origin", None)
-    if origin is not None and getattr(origin, "sender_user", None):
-        uid, name = origin.sender_user.id, origin.sender_user.full_name
-    else:
+    if origin is not None:
+        sender = getattr(origin, "sender_user", None)
+        if sender is not None:
+            uid, name = sender.id, sender.full_name
+        else:
+            # Закрытый профиль: Telegram не отдаёт id при пересылке
+            await message.answer(
+                "У этого пользователя закрытый профиль — из пересылки id не видно.\n"
+                "Попросите его написать боту /start, затем отправьте его числовой Telegram ID "
+                "(или @username, если он уже есть в базе)."
+            )
+            return
+    # Старый формат (на всякий случай)
+    if uid is None and getattr(message, "forward_from", None) is not None:
+        uid, name = message.forward_from.id, message.forward_from.full_name
+    if uid is None:
         t = (message.text or "").strip().lstrip("@")
         if t.isdigit():
             uid = int(t)
-        else:
+        elif t:
             found = await AdminStatsDAL.search_users(t, 1)
             if found:
                 uid, name = found[0].user_id, found[0].full_name
     if not uid:
-        await message.answer("Не получилось определить пользователя. Отправьте числовой ID или @username.")
+        await message.answer(
+            "Не получилось определить пользователя.\n"
+            "Перешлите сообщение от открытого профиля, либо отправьте числовой Telegram ID / @username."
+        )
         return
     if uid in config.telegram.admin_ids:
         await message.answer("Этот человек уже владелец.")

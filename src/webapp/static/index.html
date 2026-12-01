@@ -10,14 +10,14 @@
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#08090d;--card:rgba(21,20,31,.88);--line:rgba(194,163,255,.13);--text:#f7f6fc;--muted:#a09caf;--violet:#b99aff;--on-violet:#101014;--green:#66ff9b;--red:#ff7b8a;--field:#0e0d16;--sel:rgba(154,115,255,.17);--grad:linear-gradient(110deg,#65ff9b 0%,#a6f7c1 28%,#b69aff 58%,#8b66ff 78%,#65ff9b 100%);--glow:radial-gradient(60% 50% at 15% 0%,rgba(143,109,255,.30),transparent 70%),radial-gradient(40% 40% at 98% 4%,rgba(62,255,153,.16),transparent 70%);--shadow:0 12px 38px rgba(0,0,0,.42);--btn-shadow:0 8px 28px rgba(143,109,255,.22),0 0 18px rgba(62,255,153,.08);--ok:var(--green);--sat:calc(max(env(safe-area-inset-top,0px),var(--tg-safe-area-inset-top,0px)) + var(--tg-content-safe-area-inset-top,0px));--sab:max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px));box-sizing:border-box}
+:root{--bg:#08090d;--card:rgba(21,20,31,.88);--line:rgba(194,163,255,.13);--text:#f7f6fc;--muted:#a09caf;--violet:#b99aff;--on-violet:#101014;--green:#66ff9b;--red:#ff7b8a;--field:#0e0d16;--sel:rgba(154,115,255,.17);--grad:linear-gradient(110deg,#65ff9b 0%,#a6f7c1 28%,#b69aff 58%,#8b66ff 78%,#65ff9b 100%);--glow:radial-gradient(60% 50% at 15% 0%,rgba(143,109,255,.30),transparent 70%),radial-gradient(40% 40% at 98% 4%,rgba(62,255,153,.16),transparent 70%);--shadow:0 12px 38px rgba(0,0,0,.42);--btn-shadow:0 8px 28px rgba(143,109,255,.22),0 0 18px rgba(62,255,153,.08);--ok:var(--green);--sat:calc(max(env(safe-area-inset-top,0px),var(--tg-safe-area-inset-top,0px)) + var(--tg-content-safe-area-inset-top,0px));--sab:calc(max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)) + var(--tg-content-safe-area-inset-bottom,0px));box-sizing:border-box}
 html{background:var(--bg)}
 html{scroll-padding-top:var(--sat)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--glow),var(--bg);background-repeat:no-repeat;background-size:100% 360px,auto;color:var(--text);font:15px/1.45 Manrope,-apple-system,system-ui,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 .muted{color:var(--muted);font-size:14px}.ok{color:var(--ok)}.err{color:var(--red)}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
 body{padding-bottom:calc(110px + var(--sab));min-height:100vh}
 header{padding:calc(26px + var(--sat)) 20px 8px}
@@ -26,10 +26,10 @@ h1 span{display:inline-block;margin-left:8px;font-size:11px;font-weight:800;lett
 .sub,.hello{color:var(--muted);font-size:15px;margin-top:8px}
 main{padding:6px 16px;max-width:460px;margin:0 auto}
 header{max-width:460px;margin:0 auto}
-.tab{display:none}.tab.active{display:block;animation:rise .3s ease}
+.tab{display:none}.tab.active{display:block;animation:rise 180ms ease-out}
 .card{position:relative;background:linear-gradient(145deg,rgba(27,25,40,.94),rgba(15,15,23,.96));border:1px solid var(--line);border-radius:22px;padding:18px;margin:12px 0;box-shadow:0 0 0 1px rgba(255,255,255,.012),var(--shadow);transition:border-color .25s}.card:focus-within{border-color:rgba(185,154,255,.36)}
 .card h3{margin:0 0 4px;font-size:17px;font-weight:700;letter-spacing:-.01em}
-.row{display:flex;justify-content:space-between;align-items:center;gap:12px}.row>*{min-width:0}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px}.row>*{min-width:0;overflow-wrap:anywhere}
 .price{font-weight:800;font-size:20px;letter-spacing:-.02em;color:var(--green);white-space:nowrap}
 .promo-row{display:flex;gap:8px;align-items:stretch;margin-top:10px}.promo-row input{flex:1;min-width:0;text-transform:uppercase}
 .promo-row .btn{width:auto;margin-top:0;padding:0 16px;flex:none}
@@ -51,8 +51,18 @@ input,textarea{width:100%;background:var(--field);color:var(--text);border:1px s
 input:focus,textarea:focus{outline:0;border-color:var(--violet);box-shadow:0 0 0 3px var(--sel),0 0 18px rgba(143,109,255,.08)}
 textarea{min-height:90px;resize:vertical}
 .skeleton{color:var(--muted);text-align:center;padding:44px 0}
+.skeleton::before{content:"";display:block;width:24px;height:24px;margin:0 auto 12px;border:2px solid var(--line);border-top-color:var(--violet);border-radius:50%;animation:spin 800ms linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes feedback{from{opacity:.55;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+.ok:not(:empty),.err:not(:empty){animation:feedback 160ms ease-out}
+button:disabled{cursor:default}
+input[type=checkbox]{width:auto;accent-color:var(--violet);vertical-align:middle}
+button,select{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+@media (max-width:360px){main{padding-inline:10px}.card{padding:14px}.price{white-space:normal;font-size:17px;text-align:right}nav{left:6px;right:6px;padding:4px}nav button{font-size:10px;min-width:0}}
+@media (hover:none){.btn:hover{filter:none;background-position:0 50%}}
+
 nav{position:fixed;left:12px;right:12px;bottom:calc(10px + var(--sab));max-width:436px;margin:0 auto;display:flex;gap:2px;padding:6px;border-radius:26px;background:linear-gradient(120deg,rgba(22,20,34,.91),rgba(13,20,18,.91));border:1px solid rgba(185,154,255,.15);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);box-shadow:0 0 0 1px rgba(255,255,255,.015),0 12px 38px rgba(0,0,0,.48);z-index:4}
-nav button{flex:1;padding:8px 2px 7px;border:0;border-radius:20px;background:none;color:var(--muted);font:600 11px Manrope,-apple-system,system-ui,sans-serif;cursor:pointer;transition:background .2s,color .2s}
+nav button{flex:1;min-width:0;padding:8px 2px 7px;border:0;border-radius:20px;background:none;color:var(--muted);font:600 11px Manrope,-apple-system,system-ui,sans-serif;cursor:pointer;transition:background 160ms,color 160ms,transform 120ms}nav button:active:not(:disabled){transform:scale(.94)}
 nav button b{display:block;font-size:19px;font-weight:400;margin-bottom:1px}
 nav button.on{background:linear-gradient(135deg,rgba(102,255,155,.13),rgba(185,154,255,.19));color:#c4ffda;box-shadow:inset 0 0 0 1px rgba(185,154,255,.12)}
 </style>
@@ -87,7 +97,7 @@ nav button.on{background:linear-gradient(135deg,rgba(102,255,155,.13),rgba(185,1
 
       <div style="height:14px"></div>
       <button class="btn" id="r-send">Отправить заявку</button>
-      <div id="r-msg" class="muted" style="margin-top:10px;text-align:center"></div>
+      <div id="r-msg" role="status" aria-live="polite" class="muted" style="margin-top:10px;text-align:center"></div>
     </div>
 
     <div class="card">
@@ -108,7 +118,7 @@ nav button.on{background:linear-gradient(135deg,rgba(102,255,155,.13),rgba(185,1
 <script>
 // Если скрипт Telegram не загрузился, приложение не должно падать
 const tg = (window.Telegram && window.Telegram.WebApp) || {
-  initData: '', ready(){}, expand(){}, close(){}, openTelegramLink(u){ window.open(u, '_blank'); },
+  initData: '', ready(){}, expand(){}, close(){}, openTelegramLink(u){ window.open(u, '_blank', 'noopener,noreferrer'); },
   HapticFeedback: {notificationOccurred(){}, selectionChanged(){}, impactOccurred(){}},
   BackButton: {show(){}, hide(){}, onClick(){}}
 };
@@ -139,20 +149,52 @@ const daysText = d => {
 };
 
 async function api(path, opts = {}) {
-  let r;
+  const write = (opts.method || 'GET').toUpperCase() !== 'GET';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), write ? 45000 : 15000);
+  let r, body;
+  const uncertain = 'Результат действия неизвестен. Обновите данные и проверьте, сохранилось ли оно, прежде чем повторять.';
   try {
     r = await fetch(path, {
-      ...opts,
+      ...opts, signal: controller.signal, cache: 'no-store',
       headers: {'Content-Type': 'application/json', 'X-Init-Data': tg.initData || '', ...(opts.headers || {})}
     });
-  } catch (e) { throw new Error('Нет соединения. Проверьте интернет и попробуйте снова'); }
-  const body = await r.json().catch(() => ({}));
+    body = await r.json();
+  } catch (e) {
+    const err = new Error(write ? uncertain : (controller.signal.aborted ? 'Сервер не ответил вовремя. Повторите запрос.' : 'Не удалось получить данные. Проверьте интернет.'));
+    if (r) err.status = r.status;
+    err.uncertain = write;
+    throw err;
+  } finally { clearTimeout(timer); }
   if (!r.ok) {
-    let msg = body.detail;
+    let msg = body && body.detail;
     if (Array.isArray(msg)) msg = 'Проверьте заполнение полей';
-    const err = new Error(msg || 'Ошибка ' + r.status); err.status = r.status; throw err;
+    const err = new Error(write && r.status >= 500 ? uncertain : (typeof msg === 'string' ? msg : 'Ошибка ' + r.status));
+    err.status = r.status; err.uncertain = write && r.status >= 500; throw err;
   }
+  if (body === null || typeof body !== 'object') { const err = new Error(write ? uncertain : 'Некорректный ответ сервера'); err.uncertain = write; throw err; }
   return body;
+}
+
+let stateVersion = 0, loadedAt = 0;
+let promoPending = false, repairPending = false, subPending = false;
+async function refreshState(fresh = false) {
+  const version = ++stateVersion;
+  const next = await api('/api/app/data' + (fresh ? '?fresh=1' : ''));
+  if (version !== stateVersion) return false;
+  if (!next.user || !Array.isArray(next.channels)) throw new Error('Некорректный ответ сервера');
+  state = next; loadedAt = Date.now();
+  $('#hello').textContent = state.user.first_name ? 'Привет, ' + state.user.first_name + '!' : 'Школа ремонта смартфонов';
+  renderAll(); setupAdmin();
+  return true;
+}
+function showAuthError(err) {
+  if (err.status !== 401 && err.status !== 403) return false;
+  stateVersion++; state = null; setupAdmin();
+  for (const id of ['tariffs','sub','services','info']) $('#tab-' + id).innerHTML = errorCard(err, 'boot');
+  $('#hello').textContent = '';
+  showTab('tariffs', true);
+  return true;
 }
 
 function renderTariffs() {
@@ -164,6 +206,9 @@ function renderTariffs() {
     : `<div class="card"><label for="promo-code" style="margin-top:0">🎟 Есть промокод?</label>
         <div class="promo-row"><input id="promo-code" placeholder="Введите код" autocomplete="off" autocapitalize="characters" maxlength="40">
         <button class="btn" id="promo-apply">Применить</button></div><div class="muted" id="promo-msg" style="margin-top:6px"></div></div>`;
+  const oldInput = $('#promo-code');
+  const oldValue = oldInput ? oldInput.value : '';
+  const focused = document.activeElement === oldInput;
   box.innerHTML = promoBlock + state.channels.map(ch => `
     <div class="group" style="margin-top:10px">${esc(ch.name)}</div>
     ${ch.subscribed && sub ? `<div class="card note">✅ Подписка активна до <b>${esc(sub.end_date)}</b>. Новая оплата добавит срок к текущему.</div>` : ''}
@@ -177,6 +222,9 @@ function renderTariffs() {
         <button class="btn" data-plan="${t.id}">${ch.subscribed ? '🔁 Продлить' : 'Оформить'}</button>
       </div>`).join('')}
   `).join('');
+  const newInput = $('#promo-code');
+  if (newInput && oldValue) newInput.value = oldValue;
+  if (newInput && focused) newInput.focus({preventScroll:true});
 }
 
 function renderSub() {
@@ -196,27 +244,45 @@ function renderSub() {
       <div class="muted" style="margin-top:8px">Канал: <b style="color:var(--text)">${esc(s.channel || '—')}</b></div>
       ${joined ? '<div class="ok" style="margin-top:4px">✅ Вы подписаны на канал</div>' : ''}
       ${notJoined ? '<div class="err" style="margin-top:4px">❗️ Нужно подписаться на канал</div>' : ''}
-      ${s.invite_link ? `<div style="height:12px"></div><a class="btn" id="open-ch" href="${esc(s.invite_link)}">${notJoined ? 'Подписаться на' : 'Открыть'} ${esc(s.channel || 'канал')}</a>` : ''}
+      ${s.in_channel == null ? '<div class="muted" style="margin-top:4px">Статус участия не удалось проверить. Обновите его позже.</div>' : ''}
+      ${s.channel ? `<div style="height:12px"></div><button class="btn" id="open-ch">${notJoined ? 'Получить ссылку для входа' : 'Открыть канал'}</button><div class="muted" style="font-size:12px;margin-top:6px">Персональная ссылка действует 10 минут. Бот проверит заявку на вступление.</div>` : ''}
       <div style="height:10px"></div><button class="btn ghost" id="refresh-sub">🔄 Обновить статус</button>
     </div>`;
   const a = $('#open-ch');
-  if (a) a.onclick = e => { e.preventDefault(); tg.openTelegramLink(a.href); };
+  if (a) a.onclick = async () => {
+    if (subPending) return; subPending = true;
+    a.disabled = true; a.textContent = 'Создаём временную ссылку…';
+    try {
+      const result = await api('/api/app/invite', {method: 'POST', body: JSON.stringify({})});
+      tg.openTelegramLink(result.invite_link);
+    } catch (err) {
+      a.textContent = '⚠️ ' + (err.message || 'Ошибка');
+      setTimeout(() => { if (a.isConnected) { a.disabled = false; a.textContent = 'Получить ссылку для входа'; } }, 2500);
+      return;
+    } finally { subPending = false; }
+    a.disabled = false; a.textContent = 'Получить новую временную ссылку';
+  };
   $('#refresh-sub').onclick = async () => {
+    if (subPending) return; subPending = true;
     const b = $('#refresh-sub'); b.disabled = true; b.textContent = 'Обновляем…';
-    try { state = await api('/api/app/data?fresh=1'); renderAll(); haptic('impact'); }
+    try { await refreshState(true); haptic('impact'); }
     catch (err) {
       b.disabled = false; b.textContent = '⚠️ ' + err.message;
-      setTimeout(() => { const x = $('#refresh-sub'); if (x) x.textContent = '🔄 Обновить статус'; }, 3000);
-    }
+      setTimeout(() => { if (b.isConnected) b.textContent = '🔄 Обновить статус'; }, 3000);
+    } finally { subPending = false; }
   };
 }
 
 const priceText = p => p ? money(p) : 'цена по запросу';
 
+let servicesVersion = 0;
 async function loadServices() {
+  const version = ++servicesVersion;
   const box = $('#tab-services');
   try {
     const list = await api('/api/app/services');
+    if (version !== servicesVersion || !state) return;
+    if (!Array.isArray(list)) throw new Error('Некорректный ответ сервера');
     if (!list.length) { box.innerHTML = '<div class="card muted">Услуги пока не добавлены.</div>'; return; }
     box.innerHTML = list.map(s => `
       <div class="card">
@@ -226,20 +292,20 @@ async function loadServices() {
         ${s.price
           ? `<button class="btn" data-buy="${s.id}">💳 Оплатить ${priceText(s.price)}</button>`
           : `<button class="btn" data-svc="${s.id}">🔑 Запросить доступ</button>`}
-      </div>`).join('') + '<div id="svc-msg" class="muted" style="text-align:center"></div>';
+      </div>`).join('') + '<div id="svc-msg" role="status" class="muted" style="text-align:center"></div>';
   } catch (err) {
-    box.innerHTML = errorCard(err, 'services');
+    if (version === servicesVersion && state) box.innerHTML = errorCard(err, 'services');
   }
 }
 
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-buy]'); if (!b) return;
+  const b = e.target.closest('[data-buy]'); if (!b || !state?.bot_username) return;
   haptic('impact');
   tg.openTelegramLink(`https://t.me/${state.bot_username}?start=buy_${b.dataset.buy}`);
 });
 
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-svc]'); if (!b) return;
+  const b = e.target.closest('[data-svc]'); if (!b || b.disabled || !state) return;
   const msg = $('#svc-msg'); b.disabled = true; msg.className = 'muted'; msg.textContent = 'Отправляем…';
   try {
     await api(`/api/app/services/${b.dataset.svc}/request`, {method: 'POST'});
@@ -280,6 +346,8 @@ function renderCabinet() {
 
 let currentTab = 'tariffs';
 function showTab(name, silent) {
+  if (!document.getElementById('tab-' + name) || (name === 'admin' && !state?.admin)) name = 'tariffs';
+  if (currentTab === 'admin' && name !== 'admin' && window.AdminApp) window.AdminApp.close();
   currentTab = name;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
   document.querySelectorAll('nav button').forEach(b => {
@@ -288,7 +356,7 @@ function showTab(name, silent) {
     on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   });
   try { name === 'tariffs' ? tg.BackButton.hide() : tg.BackButton.show(); } catch(e){}
-  if (name === 'admin' && window.AdminApp) window.AdminApp.open();
+  if (name === 'admin') { if (window.AdminApp) window.AdminApp.open(); else setupAdmin(); }
   if (!silent) haptic();
   window.scrollTo(0, 0);
 }
@@ -303,67 +371,81 @@ document.querySelector('nav').addEventListener('click', e => {
 
 // Оплата идёт в боте (там уже подключены ЮKassa / Tinkoff / CryptoBot / карта)
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-plan]'); if (!b) return;
+  const b = e.target.closest('[data-plan]'); if (!b || !state?.bot_username) return;
   haptic('impact');
   tg.openTelegramLink(`https://t.me/${state.bot_username}?start=plan_${b.dataset.plan}`);
 });
 
 $('#r-send').onclick = async () => {
+  if (repairPending || !state) { if (!state) $('#r-msg').textContent = 'Сначала загрузите приложение.'; return; }
   const model = $('#r-model').value.trim(), problem = $('#r-problem').value.trim(), city = $('#r-city').value.trim();
   const msg = $('#r-msg'), btn = $('#r-send');
   if (city.length < 2 || model.length < 2 || problem.length < 3) { msg.className = 'err'; msg.textContent = 'Укажите город, модель и опишите проблему'; return; }
-  btn.disabled = true; msg.className = 'muted'; msg.textContent = 'Отправляем…';
+  repairPending = true; btn.disabled = true; msg.className = 'muted'; msg.textContent = 'Отправляем…';
   try {
-    await api('/api/app/repair', {method: 'POST', body: JSON.stringify({city, model, problem, contact: $('#r-contact').value.trim()})});
-    msg.className = 'ok'; msg.textContent = '✅ Заявка отправлена! Статус ремонта появится во вкладке «Кабинет».';
+    const result = await api('/api/app/repair', {method: 'POST', body: JSON.stringify({city, model, problem, contact: $('#r-contact').value.trim()})});
+    msg.className = result.warning ? 'muted' : 'ok'; msg.textContent = result.warning || '✅ Заявка отправлена! Статус ремонта появится во вкладке «Кабинет».';
     $('#r-model').value = $('#r-problem').value = $('#r-contact').value = $('#r-city').value = '';
-    try { state = await api('/api/app/data'); renderAll(); } catch(e){}
+    try { await refreshState(); } catch(e){}
     try { tg.HapticFeedback.notificationOccurred('success'); } catch(e){}
   } catch (err) {
     msg.className = 'err'; msg.textContent = err.message;
-  } finally { btn.disabled = false; }
+  } finally { repairPending = false; btn.disabled = false; }
 };
 
 function renderAll() {
   renderTariffs(); renderCabinet(); renderInfo();
 }
 
-// Вкладка «Админ» появляется только у сотрудников; код админки скачивают только они, права проверяет сервер
+// Клиентская вкладка — только интерфейс; реальные полномочия проверяются сервером.
+let adminLoading = false;
 function setupAdmin() {
-  if (!state || !state.admin || window.__adminLoaded) return;
-  window.__adminLoaded = true;
-  document.querySelector('nav').insertAdjacentHTML('beforeend', '<button data-tab="admin"><b>🛠</b>Админ</button>');
+  const nav = $('nav [data-tab="admin"]');
+  if (!state?.admin) {
+    if (nav) nav.remove();
+    if (window.AdminApp) window.AdminApp.reset();
+    if (currentTab === 'admin') showTab('tariffs', true);
+    return;
+  }
+  if (!nav) document.querySelector('nav').insertAdjacentHTML('beforeend', '<button data-tab="admin"><b>🛠</b>Админ</button>');
+  if (window.AdminApp) { window.AdminApp.init(state.admin); return; }
+  if (adminLoading) return;
+  adminLoading = true;
+  $('#tab-admin').innerHTML = '<div class="skeleton">Загрузка…</div>';
   const sc = document.createElement('script');
   sc.src = '/app/admin.js';
-  sc.onload = () => window.AdminApp && window.AdminApp.init(state.admin);
-  sc.onerror = () => { $('#tab-admin').innerHTML = '<div class="card err">Не удалось загрузить админ-панель</div>'; };
+  sc.onload = () => {
+    adminLoading = false;
+    if (!state?.admin) return;
+    window.AdminApp.init(state.admin);
+  };
+  sc.onerror = () => { adminLoading = false; sc.remove(); $('#tab-admin').innerHTML = errorCard(new Error('Не удалось загрузить админ-панель'), 'admin'); };
   document.head.appendChild(sc);
 }
 
 // Промокод
 document.addEventListener('click', async e => {
-  const b = e.target.closest('#promo-apply'); if (!b) return;
+  const b = e.target.closest('#promo-apply'); if (!b || promoPending) return;
   const code = ($('#promo-code').value || '').trim(), msg = $('#promo-msg');
   if (code.length < 2) { msg.className = 'err'; msg.textContent = 'Введите промокод'; return; }
-  b.disabled = true; msg.className = 'muted'; msg.textContent = 'Проверяем…';
+  promoPending = true; b.disabled = true; msg.className = 'muted'; msg.textContent = 'Проверяем…';
   try {
     await api('/api/app/promo', {method: 'POST', body: JSON.stringify({code})});
-    state = await api('/api/app/data'); renderAll(); haptic('impact');
+    try { await refreshState(); } catch (err) { msg.className = 'ok'; msg.textContent = 'Промокод принят. Обновите данные для отображения скидки.'; }
+    haptic('impact');
   } catch (err) { b.disabled = false; msg.className = 'err'; msg.textContent = err.message; }
+  finally { promoPending = false; if (b.isConnected) b.disabled = false; }
 });
 
-let loadedAt = 0;
+let booting = false;
 async function boot() {
-  $('#hello').textContent = 'Загрузка…';
+  if (booting) return;
+  booting = true; $('#hello').textContent = 'Загрузка…';
   try {
-    state = await api('/api/app/data');
-    loadedAt = Date.now();
-    $('#hello').textContent = state.user.first_name ? 'Привет, ' + state.user.first_name + '!' : 'Школа ремонта смартфонов';
-    renderAll(); loadServices(); setupAdmin();
+    await refreshState(); loadServices();
   } catch (err) {
-    $('#hello').textContent = '';
-    $('#tab-tariffs').innerHTML = errorCard(err, 'boot');
-  }
+    if (!showAuthError(err)) { $('#hello').textContent = ''; $('#tab-tariffs').innerHTML = errorCard(err, 'boot'); }
+  } finally { booting = false; }
 }
 
 // «Повторить» и «Закрыть» в карточках ошибок
@@ -371,13 +453,17 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-close]')) { try { tg.close(); } catch(_){} return; }
   const r = e.target.closest('[data-retry]'); if (!r) return;
   r.disabled = true; r.textContent = 'Загрузка…';
-  r.dataset.retry === 'services' ? loadServices() : boot();
+  if (r.dataset.retry === 'admin-view') return;
+  if (r.dataset.retry === 'services') loadServices();
+  else if (r.dataset.retry === 'admin') setupAdmin();
+  else boot();
 });
 
 // Вернулись в приложение после паузы: тихо обновляем данные (не трогает поля заявки)
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState !== 'visible' || !state || Date.now() - loadedAt < 3 * 60 * 1000) return;
-  try { state = await api('/api/app/data'); loadedAt = Date.now(); renderAll(); } catch (e) {}
+  if (document.visibilityState !== 'visible' || !state || promoPending || repairPending || subPending || Date.now() - loadedAt < 3 * 60 * 1000) return;
+  if (document.activeElement?.id === 'promo-code') return;
+  try { await refreshState(); } catch (e) { showAuthError(e); }
 });
 
 boot().then(() => {

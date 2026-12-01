@@ -39,6 +39,22 @@ class RepairDAL:
             return r
 
     @staticmethod
+    async def mark_paid(repair_id: int, external_id: Optional[str] = None) -> Optional[tuple[RepairOrder, bool]]:
+        """Atomically mark a repair paid. Prevent duplicate webhook notifications."""
+        async with RepairDAL.db.session() as session:
+            repair = await session.get(RepairOrder, repair_id, with_for_update=True)
+            if not repair:
+                return None
+            if repair.payment_status == "paid":
+                return repair, False
+            repair.payment_status = "paid"
+            if external_id:
+                repair.payment_external_id = external_id
+            repair.updated_at = utcnow()
+            await session.commit()
+            return repair, True
+
+    @staticmethod
     async def list_open(limit: int = 30) -> List[RepairOrder]:
         rows = await RepairDAL.db.fetch(
             select(RepairOrder).where(RepairOrder.status.notin_(["done", "cancelled"]))

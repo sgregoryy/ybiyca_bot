@@ -4,7 +4,11 @@ from src.utils.channel_access import check_user_channel_subscription
 from src.db.DALS.channel import ChannelDAL
 from src.db.DALS.subscription import SubscriptionDAL
 from src.utils.channel_access import process_join_request
+from src.utils.access_control import status
 import logging
+import re
+import time
+from src.utils.channel_access import INVITE_TTL
 
 logger = logging.getLogger(__name__)
 
@@ -19,10 +23,28 @@ async def handle_join_request(chat_join_request: ChatJoinRequest, bot: Bot):
     """
     user_id = chat_join_request.from_user.id
     requested_channel_id = chat_join_request.chat.id
+    try:
+        is_blocked, _ = await status(user_id)
+    except Exception:
+        logger.exception("Не удалось проверить блокировку при запросе вступления")
+        is_blocked = True
+    if is_blocked:
+        await chat_join_request.decline()
+        return
+
+    invite = getattr(chat_join_request, "invite_link", None)
+    # Проверяем только персональные ссылки, созданные нашим ботом. Обычные
+    # ссылки администраторов сохраняют действующую проверку подписки.
+    personal = (re.fullmatch(r"u(\d+)-(\d+)", invite.name or "")
+                if invite and invite.creator.id == bot.id else None)
+    if personal and (int(personal[1]) != user_id or
+                     int(personal[2]) + INVITE_TTL <= int(time.time())):
+        await chat_join_request.decline()
+        return
 
     channel = await ChannelDAL.get_by_telegram_id(requested_channel_id)
 
-    if not channel:
+    if not channel or not channel.is_active:
         logger.warning(f"Канал {requested_channel_id} не найден в базе данных")
 
         try:
@@ -31,7 +53,14 @@ async def handle_join_request(chat_join_request: ChatJoinRequest, bot: Bot):
             logger.error(f"Ошибка при отклонении запроса на вступление: {e}")
         return
 
-    subscription_data = await SubscriptionDAL.get_by_telegram_id(user_id)
+    all_subs = await SubscriptionDAL.get_all_active_by_telegram_id(user_id)
+    subscription_data = None
+    for row in all_subs:  # в мульти-канальном режиме подписок может быть несколько
+        if subscription_data is None:
+            subscription_data = row
+        if row[1].channel_id == channel.id:
+            subscription_data = row
+            break
 
     if not subscription_data:
 
@@ -58,6 +87,11 @@ async def handle_join_request(chat_join_request: ChatJoinRequest, bot: Bot):
 
             await chat_join_request.approve()
             logger.info(f"Принят запрос на вступление в канал {requested_channel_id} от пользователя {user_id}")
+            if personal:
+                try:
+                    await bot.revoke_chat_invite_link(chat_id=requested_channel_id, invite_link=invite.invite_link)
+                except Exception:
+                    logger.exception("Не удалось отозвать персональную ссылку; она истечёт по TTL")
         except Exception as e:
             logger.error(f"Ошибка при принятии запроса на вступление: {e}")
     else:

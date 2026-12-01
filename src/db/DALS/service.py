@@ -113,7 +113,8 @@ class AccessLinkDAL:
         """Атомарно увеличивает счётчик открытий; False если лимит исчерпан."""
         async with AccessLinkDAL.db.session() as session:
             link = await session.get(AccessLink, link_id, with_for_update=True)
-            if not link or (link.max_uses is not None and (link.uses or 0) >= link.max_uses):
+            if (not link or link.revoked or link.expires_at <= utcnow()
+                    or (link.max_uses is not None and (link.uses or 0) >= link.max_uses)):
                 return False
             link.uses = (link.uses or 0) + 1
             await session.commit()

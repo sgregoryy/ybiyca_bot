@@ -1,3 +1,4 @@
+import html
 import re
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
@@ -10,7 +11,8 @@ from src.filters.sub import SubscriptionFilter
 from src.db.models import Channel, TariffPlan
 from src.keyboards.inline import SubscriptionKeyboard
 from src.keyboards.reply import MainKeyboard
-from src.utils.states import PaymentStates
+from aiogram.dispatcher.event.bases import SkipHandler
+from src.utils.states import PaymentStates, MENU_BUTTON_TEXTS
 from src.utils.channel_access import check_user_channel_subscription, get_user_available_channel
 from src.db.DALS.user import UserDAL
 from src.db.DALS.subscription import SubscriptionDAL
@@ -37,6 +39,13 @@ if config.telegram.require_subscription:
     router.message.filter(SubscriptionFilter())
     router.callback_query.filter(SubscriptionFilter())
 
+@router.message(PaymentStates.waiting_for_email, F.text.in_(MENU_BUTTON_TEXTS))
+async def menu_button_in_email(message: Message, state: FSMContext):
+    """Кнопка меню в режиме ввода email: выходим из режима и отдаём сообщение обработчику кнопки."""
+    await state.clear()
+    raise SkipHandler
+
+
 @router.message(F.text == "💼 Тарифы")
 async def show_channels_for_subscription(message: Message):
     """Показывает доступные тарифы или список каналов для выбора"""
@@ -54,10 +63,10 @@ async def show_channels_for_subscription(message: Message):
             await message.answer("Для этого канала нет доступных тарифов.")
             return
         
-        plans_text = f"📋 <b>Тарифы для канала {channel.name}</b>\n\n"
+        plans_text = f"📋 <b>Тарифы для канала {html.escape(str(channel.name))}</b>\n\n"
         
         # for plan in tariffs:
-        #     plans_text += f"<b>{plan.name}</b> - {plan.price}₽\n"
+        #     plans_text += f"<b>{html.escape(str(plan.name))}</b> - {plan.price}₽\n"
         
         plans_text += "\nВыберите подходящий тарифный план:"
         
@@ -65,7 +74,7 @@ async def show_channels_for_subscription(message: Message):
         
         for plan in tariffs:
             builder.add(InlineKeyboardButton(
-                text=f"{plan.name} - {plan.price}₽",
+                text=f"{html.escape(str(plan.name))} - {plan.price}₽",
                 callback_data=f"plan:{plan.id}"
             ))
         
@@ -125,10 +134,10 @@ async def show_channel_tariffs(callback: CallbackQuery, c_id = None):
             await callback.message.edit_text("Для этого канала нет доступных тарифов.")
             return
         
-        plans_text = f"📋 <b>Тарифы для канала {channel.name}</b>\n\n"
+        plans_text = f"📋 <b>Тарифы для канала {html.escape(str(channel.name))}</b>\n\n"
         
         # for plan in tariffs:
-        #     plans_text += f"<b>{plan.name}</b> - {plan.price}₽\n"
+        #     plans_text += f"<b>{html.escape(str(plan.name))}</b> - {plan.price}₽\n"
         
         plans_text += "\nВыберите подходящий тарифный план:"
         
@@ -136,7 +145,7 @@ async def show_channel_tariffs(callback: CallbackQuery, c_id = None):
         
         for plan in tariffs:
             builder.add(InlineKeyboardButton(
-                text=f"{plan.name} - {plan.price}₽",
+                text=f"{html.escape(str(plan.name))} - {plan.price}₽",
                 callback_data=f"plan:{plan.id}"
             ))
         
@@ -145,15 +154,11 @@ async def show_channel_tariffs(callback: CallbackQuery, c_id = None):
         await callback.message.edit_text(plans_text, reply_markup=builder.as_markup(), parse_mode="HTML")
         return
     
-    plans_text = f"📋 <b>Тарифы для канала {channel.name}</b>\n\n"
-
-    MAX_TEXT_LEN = 3800  # запас от лимита Telegram в 4096 символов
+    plans_text = f"📋 <b>Тарифы для канала {html.escape(str(channel.name))}</b>\n\n"
+    
     for plan in tariffs:
-        entry = f"<b>{plan.name}</b> - {plan.price}₽\n"
-        if len(plans_text) + len(entry) > MAX_TEXT_LEN:
-            break
-        plans_text += entry
-
+        plans_text += f"<b>{html.escape(str(plan.name))}</b> - {plan.price}₽\n"
+    
     plans_text += "\nВыберите подходящий тарифный план:"
     
     # Создаем клавиатуру с тарифами
@@ -161,7 +166,7 @@ async def show_channel_tariffs(callback: CallbackQuery, c_id = None):
     
     for plan in tariffs:
         builder.add(InlineKeyboardButton(
-            text=f"{plan.name} - {plan.price}₽",
+            text=f"{html.escape(str(plan.name))} - {plan.price}₽",
             callback_data=f"plan:{plan.id}"
         ))
     
@@ -225,7 +230,7 @@ async def process_plan_selection(callback: CallbackQuery, state: FSMContext):
     for method in payment_methods:
         if method.code == "manual" and config.payment.manual_payment_enabled:
             enabled_methods.append(method)
-        elif method.code == "youkassa" and config.payment.youkassa_enabled:
+        elif method.code == "youkassa" and config.payment.youkassa_for_subscriptions:
             enabled_methods.append(method)
         elif method.code == "tinkoff" and config.payment.tinkoff_enabled:
             enabled_methods.append(method)
@@ -249,7 +254,7 @@ async def process_plan_selection(callback: CallbackQuery, state: FSMContext):
         else:
             price_line = f"<b>{plan.price}₽</b>"
         methods_text = (
-            f"Вы выбрали тариф: <b>{plan.name}</b> для канала <b>{channel.name}</b>\n\n"
+            f"Вы выбрали тариф: <b>{html.escape(str(plan.name))}</b> для канала <b>{html.escape(str(channel.name))}</b>\n\n"
             f"Сумма к оплате: {price_line}\n\n"
             f"Выберите способ оплаты:"
         )
@@ -319,10 +324,9 @@ async def process_payment_method(callback: CallbackQuery, state: FSMContext, met
     if method_code == "manual":
         await process_manual_payment(callback, state, plan, channel, payment_method, default_currency, final_price)
     elif method_code == "youkassa":
-        await state.update_data(final_price=final_price)
-        await callback.message.edit_text("📧 Введите электронную почту для получения чека:")
+        await callback.message.answer('Введите электронну почту для получения чека:')
         await state.set_state(PaymentStates.waiting_for_email)
-        return
+        
     elif method_code == "tinkoff":
         await tinkoff_payment_route(callback, plan, default_currency, final_price)
     elif method_code == "cryptobot":
@@ -345,10 +349,11 @@ async def process_manual_payment(
     await state.set_state(PaymentStates.waiting_for_payment_screenshot)
 
     payment_text = (
-        f"Вы выбрали тариф: <b>{plan.name}</b> для канала <b>{channel.name}</b>\n\n"
+        f"Вы выбрали тариф: <b>{html.escape(str(plan.name))}</b> для канала <b>{html.escape(str(channel.name))}</b>\n\n"
         f"Сумма к оплате: <b>{final_price} {currency.symbol}</b>\n\n"
         f"Для оплаты переведите указанную сумму на следующие реквизиты:\n"
-        f"💳 <b>Номер карты:</b> <code>{config.payment.manual_card_number}</code>\n"
+        f"{'📱 <b>Телефон:</b>' if str(config.payment.manual_card_number).startswith('+') else '💳 <b>Номер карты:</b>'} <code>{config.payment.manual_card_number}</code>\n"
+        f"{('🏦 <b>Банк:</b> ' + str(config.payment.manual_bank_name) + '\n') if config.payment.manual_bank_name else ''}"
         f"👤 <b>Получатель:</b> {config.payment.manual_recipient_name}\n\n"
         f"После оплаты, отправьте скриншот или фото чека об оплате.\n"
         f"Ваша заявка будет обработана администратором."
@@ -359,10 +364,77 @@ async def process_manual_payment(
     )
 
 
+@router.message(PaymentStates.waiting_for_email)
+async def process_payment_email(message: Message, state: FSMContext, bot: Bot):
+    email = message.text.strip().lower()
+
+    # Проверка валидности email
+    if not re.match(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", email):
+        await message.answer(
+            "❌ Неверный формат email. Пример: example@mail.com",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text='Отменить', callback_data='cancel_payment')]
+                ]
+            )
+        )
+        return
+
+    # Получаем сохранённые данные из состояния
+    data = await state.get_data()
+    plan_id = data.get("selected_plan_id")
+    currency_id = data.get("selected_currency_id")
+    method_id = data.get("selected_method_id")
+
+    # Проверки наличия данных
+    if not all([plan_id, currency_id, method_id]):
+        await message.answer("Ошибка: недостаточно данных для создания оплаты.")
+        await state.clear()
+        return
+
+    # Получаем объекты из базы
+    plan = await TariffDAL.get_by_id(plan_id)
+    
+    payment_method = await PaymentMethodDAL.get_by_id(method_id)
+    default_currency = await PaymentMethodDAL.get_default_currency(payment_method.id)
+
+    if not plan or not default_currency or not payment_method:
+        await message.answer("Ошибка: не удалось получить информацию о тарифе или валюте.")
+        await state.clear()
+        return
+
+    # Рассчитываем итоговую сумму (с учётом активированного промокода)
+    final_price = await PaymentMethodDAL.calculate_price_with_method(
+        await PromoDAL.price_for_user(message.from_user.id, plan.price), payment_method.id)
+
+    # Запускаем обработку оплаты через ЮKassa
+    await yookassa_payment_route(message, plan, default_currency, final_price, email)
+
+    await state.clear()
+
+
+
+
 @router.callback_query(F.data.startswith('back_to_tariffs:'))
 async def handle_back_to_tariffs(call: CallbackQuery):
     channel_id = call.data.split(':')[1]
     await show_channel_tariffs(call, c_id=channel_id)
+
+@router.callback_query(F.data == "back_to_plan_selection")
+async def back_to_plan_selection(callback: CallbackQuery, state: FSMContext):
+    """«Назад» с экрана выбора способа оплаты: к тарифам того же канала."""
+    plan_id = (await state.get_data()).get("selected_plan_id")
+    plan = await TariffDAL.get_by_id(plan_id) if plan_id else None
+    await state.clear()
+    if plan:
+        await show_channel_tariffs(callback, c_id=plan.channel_id)
+    else:
+        await back_to_channels_list(callback)
+    try:
+        await callback.answer()  # в одно-канальном режиме show_channel_tariffs не отвечает на callback
+    except Exception:
+        pass
+
 
 @router.callback_query(F.data == "cancel_payment")
 async def cancel_payment_process(callback: CallbackQuery, state: FSMContext):
@@ -375,37 +447,6 @@ async def cancel_payment_process(callback: CallbackQuery, state: FSMContext):
     await state.clear()
 
     await back_to_channels_list(callback)
-
-
-@router.message(PaymentStates.waiting_for_email, F.text)
-async def process_youkassa_email(message: Message, state: FSMContext):
-    """Обработка ввода email для ЮKassa"""
-    email = message.text.strip()
-
-    # Простая валидация email
-    if "@" not in email or "." not in email:
-        await message.answer("❌ Пожалуйста, введите корректный email:")
-        return
-
-    data = await state.get_data()
-    plan_id = data.get("selected_plan_id")
-    currency_id = data.get("selected_currency_id")
-    final_price = data.get("final_price")
-
-    plan = await TariffDAL.get_by_id(plan_id)
-    if not plan:
-        await message.answer("Ошибка: тарифный план не найден")
-        await state.clear()
-        return
-
-    currency = await CurrencyDAL.get_by_id(currency_id)
-    if not currency:
-        await message.answer("Ошибка: валюта не найдена")
-        await state.clear()
-        return
-
-    await state.clear()
-    await yookassa_payment_route(message, plan, currency, final_price, email)
 
 
 @router.message(PaymentStates.waiting_for_payment_screenshot, F.photo)
@@ -465,29 +506,33 @@ async def process_payment_screenshot(message: Message, state: FSMContext):
 
     await state.clear()
 
-    await message.answer(
-        "✅ Спасибо! Ваша заявка принята и будет обработана администратором в ближайшее время.",
-        reply_markup=MainKeyboard.main_menu(),
-    )
-
     try:
         await message.bot.send_photo(
             chat_id=config.payment.manual_channel_id,
             photo=file_id,
             caption=(
                 f"🔔 <b>Новая заявка на оплату</b>\n\n"
-                f"👤 Пользователь: {message.from_user.full_name} (@{message.from_user.username})\n"
+                f"👤 Пользователь: {html.escape(message.from_user.full_name or '')} (@{html.escape(message.from_user.username or '')})\n"
                 f"💰 Сумма: {final_price} {currency.symbol}\n"
-                f"📋 Тариф: {plan.name}\n"
-                f"📺 Канал: {channel.name}\n"
-                f"💳 Способ оплаты: {payment_method.name}\n"
+                f"📋 Тариф: {html.escape(str(plan.name))}\n"
+                f"📺 Канал: {html.escape(str(channel.name))}\n"
+                f"💳 Способ оплаты: {html.escape(str(payment_method.name))}\n"
                 f"🆔 ID платежа: {payment.id}"
             ),
             reply_markup=AdminKeyboard.payment_approval(payment.id),
             parse_mode="HTML",
         )
+        await message.answer(
+            "✅ Спасибо! Подтверждение оплаты передано администратору.",
+            reply_markup=MainKeyboard.main_menu(),
+        )
     except Exception as e:
-        logger.error(f"Ошибка при отправке уведомления администратору {config.payment.manual_channel_id}: {e}")
+        logger.error("Не удалось доставить ручную оплату администратору: %s", type(e).__name__)
+        await message.answer(
+            "⚠️ Подтверждение оплаты пока не доставлено администратору. "
+            "Обратитесь в поддержку и сохраните чек. Не отправляйте платёж повторно.",
+            reply_markup=MainKeyboard.main_menu(),
+        )
 
 
 @router.message(F.text.in_(["📺 Подписка", "📺 Подписки"]))
@@ -516,25 +561,25 @@ async def show_subscriptions(message: Message):
             )
             
             subscription_text = f"📺 <b>Ваша подписка</b>\n\n"
-            subscription_text += f"Тариф: <b>{plan.name}</b>\n"
+            subscription_text += f"Тариф: <b>{html.escape(str(plan.name))}</b>\n"
             subscription_text += f"Срок действия: до <b>{subscription.end_date.strftime('%d.%m.%Y')}</b>\n\n"
             
             subscription_text += f"📺 <b>Доступный канал:</b>\n"
             
             if is_subscribed:
                 subscription_text += f"\n✅ <b>Вы уже подписаны на канал:</b>\n"
-                subscription_text += f"- {channel.name}\n"
+                subscription_text += f"- {html.escape(str(channel.name))}\n"
             else:
                 subscription_text += f"\n❗️ <b>Необходимо подписаться:</b>\n"
-                subscription_text += f"- {channel.name}\n"
+                subscription_text += f"- {html.escape(str(channel.name))}\n"
             
             await message.answer(subscription_text, parse_mode="HTML")
             
             if not is_subscribed:
                 builder = InlineKeyboardBuilder()
                 builder.add(InlineKeyboardButton(
-                    text=f"Подписаться на {channel.name}", 
-                    url=channel.invite_link
+                    text=f"🔑 Получить ссылку на {html.escape(str(channel.name))}", 
+                    callback_data="inv:get"
                 ))
                 builder.add(InlineKeyboardButton(
                     text="🔄 Обновить статус подписки", 
@@ -559,6 +604,22 @@ async def show_subscriptions(message: Message):
         )
         
         await message.answer(subscription_text, parse_mode="HTML")
+
+
+@router.callback_query(F.data == "inv:get")
+async def get_personal_invite(callback: CallbackQuery):
+    """Выдаёт одноразовую ссылку на канал (10 минут) по активной подписке."""
+    from src.utils.channel_access import create_personal_invite, InviteError, INVITE_TTL
+    try:
+        link, channel = await create_personal_invite(callback.bot, callback.from_user.id)
+    except InviteError as e:
+        await callback.answer(str(e), show_alert=True)
+        return
+    await callback.message.answer(
+        f"🔑 Ссылка на канал «{html.escape(str(channel.name))}» — персональная, действует {INVITE_TTL // 60} минут. Вступление проверяется ботом.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Войти в канал", url=link)]]),
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "update_channel_subscription")
@@ -589,14 +650,14 @@ async def update_channel_subscription(callback: CallbackQuery):
     )
     
     if is_subscribed:
-        await callback.message.edit_text(f"✅ Отлично! Вы подписаны на канал {channel.name}.")
+        await callback.message.edit_text(f"✅ Отлично! Вы подписаны на канал {html.escape(str(channel.name))}.")
     else:
-        text = f"Для получения доступа, пожалуйста, подпишитесь на канал {channel.name}:"
+        text = f"Для получения доступа, пожалуйста, подпишитесь на канал {html.escape(str(channel.name))}:"
         
         builder = InlineKeyboardBuilder()
         builder.add(InlineKeyboardButton(
-            text=f"Подписаться на {channel.name}", 
-            url=channel.invite_link
+            text=f"🔑 Получить ссылку на {html.escape(str(channel.name))}", 
+                    callback_data="inv:get"
         ))
         builder.add(InlineKeyboardButton(
             text="🔄 Обновить статус подписки", 
@@ -624,7 +685,7 @@ async def show_info(message: Message):
     available_methods = []
     if config.payment.manual_payment_enabled:
         available_methods.append("💳 Банковская карта (ручная оплата)")
-    if config.payment.youkassa_enabled:
+    if config.payment.youkassa_for_subscriptions:
         available_methods.append("💰 ЮKassa")
     if config.payment.tinkoff_enabled:
         available_methods.append("🏦 Tinkoff")
@@ -638,4 +699,4 @@ async def show_info(message: Message):
         for method in available_methods:
             info_text += f"- {method}\n"
 
-    await message.answer(info_text, parse_mode="HTML")
+    await message.answer(info_text, parse_mode="HTML")

@@ -149,7 +149,7 @@ class TariffDAL:
             )
             channel_id = channel.id
         else:
-            channel_id = 1
+            channel_id = channel_flag.id
 
         for plan_data in default_plans:
 
@@ -165,24 +165,8 @@ class TariffDAL:
                     session.add(plan)
                     await session.commit()
                     await session.refresh(plan)
-            else:
-
-                need_update = False
-                update_data = {}
-
-                for key, value in plan_data_with_channel.items():
-                    if hasattr(plan, key) and getattr(plan, key) != value:
-                        update_data[key] = value
-                        need_update = True
-
-                if need_update:
-
-                    query = (
-                        update(TariffPlan).where(TariffPlan.id == plan.id).values(**update_data).returning(TariffPlan)
-                    )
-
-                    result_row = await TariffDAL.db.fetchrow(query)
-                    plan = result_row[0]
+            # Существующие тарифы не трогаем: цену и срок меняет администратор,
+            # перезапуск бота не должен сбрасывать их к значениям по умолчанию.
 
             result.append(plan)
 

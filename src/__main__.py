@@ -7,9 +7,9 @@ import aiocron
 from aiogram import Bot, Dispatcher
 from aiogram.types import MenuButtonWebApp, WebAppInfo
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import ErrorEvent
 from aiohttp import web
-from fastapi import FastAPI
+from starlette.middleware.gzip import GZipMiddleware
+from fastapi import FastAPI, HTTPException
 
 from src.db.DALS.currency import CurrencyDAL
 from src.db.DALS.payment_method import PaymentMethodDAL
@@ -29,6 +29,8 @@ from src.webhook import yoo_router, tinkoff_router, cryptobot_router
 from src.webapp import api as webapp_api
 from src.webapp import admin_api as webapp_admin_api
 from src.utils import runtime
+from src.utils.restrictions_middleware import RestrictionMiddleware
+from src.utils.access_control import blocked as is_user_blocked, status as restriction_status
 
 
 
@@ -207,6 +209,21 @@ async def create_fastapi_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    # Mini App открывается в мобильном WebView: сжатие заметно ускоряет загрузку страницы, admin.js и JSON
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    @app.middleware("http")
+    async def security_headers(request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.scope["path"].startswith("/access/"):
+            response.headers["X-Frame-Options"] = "DENY"
+        # User, admin and access-token pages must not be stored in proxy caches.
+        if request.scope["path"].startswith(("/app", "/api/", "/access/", "/payments/")):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        return response
 
     if config.payment.youkassa_enabled:
         app.include_router(yoo_router, prefix="/payments/youkassa", tags=["YouKassa"])
@@ -219,6 +236,29 @@ async def create_fastapi_app() -> FastAPI:
     if config.payment.cryptobot_enabled:
         app.include_router(cryptobot_router, prefix="/payments/cryptobot", tags=["CryptoBot"])
         logger.info("CryptoBot платежный роутер подключен")
+
+    @app.middleware("http")
+    async def deny_blocked_miniapp(request, call_next):
+        from fastapi.responses import JSONResponse
+        path = request.url.path
+        if path.startswith(("/api/app/", "/api/admin/")):
+            raw = request.headers.get("x-init-data", "")
+            try:
+                user = webapp_api._auth(raw)  # HMAC verified; ID from client body is not trusted
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code,
+                                    headers={"Cache-Control": "no-store"})
+            if user["id"] not in config.telegram.admin_ids:
+                try:
+                    is_blocked, _ = await restriction_status(user["id"])
+                except Exception:
+                    logger.exception("Could not check restriction before Mini App request")
+                    return JSONResponse({"detail": "Доступ временно недоступен"}, status_code=503,
+                                        headers={"Cache-Control": "no-store"})
+                if is_blocked:
+                    return JSONResponse({"detail": "Доступ ограничен"}, status_code=403,
+                                        headers={"Cache-Control": "no-store"})
+        return await call_next(request)
 
     if is_webapp_enabled():
         app.include_router(webapp_api.router, tags=["MiniApp"])
@@ -294,32 +334,16 @@ async def on_startup(bot: Bot):
         )
         logger.info(f"Кнопка меню мини-аппа установлена: {base}/app")
     
+    # Проверка просроченных сразу после запуска, без ожидания следующего часа.
+    await check_expired_subscriptions(bot)
     # Настройка cron-задач
-    aiocron.crontab('57 17 * * *', func=lambda: check_expired_subscriptions(bot), start=True)
-    aiocron.crontab('57 17 * * *', func=lambda: check_subscriptions_ending_soon(bot, days_threshold=1), start=True)
-    aiocron.crontab('57 17 * * *', func=lambda: check_subscriptions_ending_soon(bot, days_threshold=3), start=True)
-    aiocron.crontab('30 6 * * *', func=lambda: check_warranty_ending(bot), start=True)
+    aiocron.crontab('5 * * * *', func=lambda: check_expired_subscriptions(bot), start=True)
+    # Одно задание: внутри считаются реальные дни до конца (1 и 3), без дублей и «3 дня при 1».
+    aiocron.crontab('57 14 * * *', func=lambda: check_subscriptions_ending_soon(bot), start=True)
+    aiocron.crontab('30 3 * * *', func=lambda: check_warranty_ending(bot), start=True)
     
     logger.info("Cron-задачи настроены")
     logger.info("Бот успешно запущен!")
-
-
-async def global_error_handler(event: ErrorEvent):
-    """Ловит все необработанные исключения, чтобы бот не 'зависал' молча для пользователя"""
-    logger.error(f"Необработанная ошибка при обработке апдейта: {event.exception}", exc_info=event.exception)
-
-    update = event.update
-    try:
-        if update.callback_query:
-            await update.callback_query.answer(
-                "⚠️ Произошла ошибка. Уже разбираемся, попробуйте позже.", show_alert=True
-            )
-        elif update.message:
-            await update.message.answer("⚠️ Произошла ошибка при обработке запроса. Попробуйте позже.")
-    except Exception as notify_error:
-        logger.error(f"Не удалось уведомить пользователя об ошибке: {notify_error}")
-
-    return True
 
 
 async def on_shutdown(bot: Bot):
@@ -380,12 +404,15 @@ async def main():
     
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
-    dp.errors.register(global_error_handler)
-
+    
 
     if config.telegram.require_subscription:
         dp.message.filter(SubscriptionFilter())
+        dp.callback_query.filter(SubscriptionFilter())
     
+
+    dp.message.outer_middleware(RestrictionMiddleware())
+    dp.callback_query.outer_middleware(RestrictionMiddleware())
 
     dp.include_router(start.router)
     dp.include_router(promo_user.router)

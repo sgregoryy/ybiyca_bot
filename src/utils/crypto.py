@@ -5,12 +5,15 @@
 """
 import base64
 import hashlib
+import logging
 import os
 from typing import Optional
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from src.config import config
+
+logger = logging.getLogger(__name__)
 
 
 def _fernet() -> Fernet:
@@ -33,4 +36,5 @@ def decrypt(value: Optional[str]) -> str:
     try:
         return _fernet().decrypt(value.encode()).decode()
     except InvalidToken:
+        logger.error("Не удалось расшифровать значение: ACCESS_SECRET_KEY (или BOT_TOKEN, из которого он выводится) изменился")
         return ""

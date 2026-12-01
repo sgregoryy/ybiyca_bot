@@ -32,10 +32,6 @@ async def process_tariff_name(message: Message, state: FSMContext):
     if message.from_user.id not in config.telegram.admin_ids:
         return
 
-    if not message.text:
-        await message.answer("Пожалуйста, отправьте название тарифа текстом:")
-        return
-
     tariff_name = message.text.strip()
     if not tariff_name:
         await message.answer("Название тарифа не может быть пустым. Пожалуйста, введите название:")
@@ -56,10 +52,6 @@ async def process_tariff_price(message: Message, state: FSMContext):
     if message.from_user.id not in config.telegram.admin_ids:
         return
 
-    if not message.text:
-        await message.answer("Пожалуйста, введите корректную цену (только положительное число):")
-        return
-
     try:
         price = int(message.text.strip())
         if price <= 0:
@@ -78,10 +70,6 @@ async def process_tariff_price(message: Message, state: FSMContext):
 async def process_tariff_duration(message: Message, state: FSMContext):
 
     if message.from_user.id not in config.telegram.admin_ids:
-        return
-
-    if not message.text:
-        await message.answer("Пожалуйста, введите корректную длительность (только положительное число):")
         return
 
     try:
@@ -132,9 +120,8 @@ async def list_tariffs_for_edit(callback: CallbackQuery, state: FSMContext):
         await callback.answer()
         return
 
-    MAX_BUTTONS = 50
     builder = InlineKeyboardBuilder()
-    for tariff in tariffs[:MAX_BUTTONS]:
+    for tariff in tariffs:
         builder.add(
             InlineKeyboardButton(text=f"{tariff.name} - {tariff.price}₽", callback_data=f"tariff:edit:{tariff.id}")
         )
@@ -143,12 +130,7 @@ async def list_tariffs_for_edit(callback: CallbackQuery, state: FSMContext):
 
     builder.adjust(1)
 
-    text = "📝 Выберите тариф для редактирования:"
-    remaining = len(tariffs) - MAX_BUTTONS
-    if remaining > 0:
-        text += f"\n\n(показаны первые {MAX_BUTTONS} из {len(tariffs)}, остальные {remaining} скрыты)"
-
-    await callback.message.edit_text(text, reply_markup=builder.as_markup())
+    await callback.message.edit_text("📝 Выберите тариф для редактирования:", reply_markup=builder.as_markup())
     await callback.answer()
 
 
@@ -229,10 +211,6 @@ async def edit_tariff_field(callback: CallbackQuery, state: FSMContext):
 async def process_tariff_new_value(message: Message, state: FSMContext):
 
     if message.from_user.id not in config.telegram.admin_ids:
-        return
-
-    if not message.text:
-        await message.answer("Пожалуйста, введите корректное значение текстом:")
         return
 
     data = await state.get_data()

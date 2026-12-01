@@ -2,6 +2,7 @@
 import csv
 import io
 from datetime import datetime, timedelta, timezone
+from src.utils.subscription_clock import subscription_now
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import select, and_, or_, func
@@ -27,6 +28,22 @@ def fmt_msk(dt: Optional[datetime], fmt: str = "%d.%m.%Y %H:%M") -> str:
     return to_msk(dt).strftime(fmt) if dt else "—"
 
 
+def csv_text(value: str) -> str:
+    """Treat user-provided spreadsheet cells as text, never formulas."""
+    value = str(value or "")
+    if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")):
+        return "'" + value
+    return value
+
+
+def search_number(value: str, max_value: int) -> Optional[int]:
+    # PostgreSQL bigint/int columns cannot represent arbitrarily long numeric queries.
+    if not value.isdecimal() or len(value) > 19:
+        return None
+    n = int(value)
+    return n if 0 < n <= max_value else None
+
+
 METHOD_NAMES = {"manual": "Карта (вручную)", "youkassa": "ЮKassa", "cryptobot": "CryptoBot", "tinkoff": "Тинькофф", "stars": "Звёзды Telegram"}
 
 REPAIR_FILTERS = {
@@ -48,8 +65,9 @@ class AdminStatsDAL:
         if not q:
             return []
         conds = []
-        if q.isdigit():
-            conds.append(User.user_id == int(q))
+        number = search_number(q, 2**63 - 1)
+        if number is not None:
+            conds.append(User.user_id == number)
         like = f"%{q}%"
         conds += [User.username.ilike(like), User.full_name.ilike(like)]
         rows = await AdminStatsDAL.db.fetch(
@@ -85,7 +103,7 @@ class AdminStatsDAL:
         sub, plan = (sub_row[0], sub_row[1]) if sub_row else (None, None)
         return {
             "user": user, "sub": sub, "plan": plan,
-            "sub_active": bool(sub and sub.is_active and sub.end_date >= datetime.now()),
+            "sub_active": bool(sub and sub.is_active and sub.end_date >= subscription_now()),
             "payments": [(r[0], r[1]) for r in pays],
             "repairs": [r[0] for r in repairs],
             "orders": [(r[0], r[1]) for r in orders],
@@ -110,7 +128,7 @@ class AdminStatsDAL:
         if segment == "all":
             return sorted(base)
 
-        now = datetime.now()
+        now = subscription_now()
         active_subs = {r[0] for r in await db.fetch(
             select(User.user_id).join(Subscription, Subscription.user_id == User.id)
             .where(and_(Subscription.is_active == True, Subscription.end_date >= now)))}
@@ -170,8 +188,9 @@ class AdminStatsDAL:
         return out
 
     @staticmethod
-    async def finance_summary() -> Dict[str, Any]:
-        rows = await AdminStatsDAL.income_rows()
+    async def finance_summary(rows: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        if rows is None:
+            rows = await AdminStatsDAL.income_rows()
         now_local = utc_now() + MSK
         today = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
         week, month = today - timedelta(days=6), today - timedelta(days=29)
@@ -192,8 +211,9 @@ class AdminStatsDAL:
         return res
 
     @staticmethod
-    async def revenue_by_day(days: int = 14) -> List[Tuple[str, float]]:
-        rows = await AdminStatsDAL.income_rows()
+    async def revenue_by_day(days: int = 14, rows: Optional[List[Dict[str, Any]]] = None) -> List[Tuple[str, float]]:
+        if rows is None:
+            rows = await AdminStatsDAL.income_rows()
         today = (utc_now() + MSK).replace(hour=0, minute=0, second=0, microsecond=0)
         buckets = {(today - timedelta(days=i)).date(): 0.0 for i in range(days - 1, -1, -1)}
         for r in rows:
@@ -213,8 +233,8 @@ class AdminStatsDAL:
         w = csv.writer(buf, delimiter=";")
         w.writerow(["Дата (МСК)", "Тип", "Что", "Клиент", "Username", "Сумма", "Валюта", "Способ оплаты"])
         for r in rows:
-            w.writerow([fmt_msk(r["when"]), r["kind"], r["title"], r["user"], r["username"],
-                        f"{r['amount']:g}".replace(".", ","), r["cur"], r["method"]])
+            w.writerow([fmt_msk(r["when"]), csv_text(r["kind"]), csv_text(r["title"]), csv_text(r["user"]), csv_text(r["username"]),
+                        f"{r['amount']:g}".replace(".", ","), csv_text(r["cur"]), csv_text(r["method"])])
         return "\ufeff" + buf.getvalue()  # BOM, чтобы Excel открыл кириллицу
 
     # ---------------- ремонты ----------------
@@ -244,8 +264,11 @@ class AdminStatsDAL:
         if not q:
             return []
         conds = []
-        if q.isdigit():
-            conds += [RepairOrder.id == int(q), RepairOrder.tg_user_id == int(q)]
+        number = search_number(q, 2**63 - 1)
+        if number is not None:
+            conds.append(RepairOrder.tg_user_id == number)
+            if number <= 2**31 - 1:
+                conds.append(RepairOrder.id == number)
         like = f"%{q}%"
         conds += [RepairOrder.model.ilike(like), RepairOrder.city.ilike(like), RepairOrder.full_name.ilike(like),
                   RepairOrder.username.ilike(like), RepairOrder.problem.ilike(like)]

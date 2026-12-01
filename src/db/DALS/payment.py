@@ -123,6 +123,7 @@ class PaymentDAL:
         screenshot_file_id: Optional[str] = None,
         external_id: Optional[str] = None,
         status: str = "pending",
+        processed_at: Optional[datetime] = None,
     ) -> Payment:
         """
         Создать новый платеж
@@ -136,6 +137,7 @@ class PaymentDAL:
             screenshot_file_id: ID файла скриншота оплаты
             external_id: Внешний ID платежа
             status: Статус платежа (по умолчанию "pending")
+            processed_at: Время обработки (для сразу одобренных платежей)
 
         Returns:
             Созданный платеж
@@ -151,6 +153,7 @@ class PaymentDAL:
                 external_id=external_id,
                 status=status,
                 created_at=datetime.now(),
+                processed_at=processed_at,
             )
             session.add(payment)
             await session.commit()
@@ -199,9 +202,12 @@ class PaymentDAL:
 
         payment, user, plan, currency, payment_method = result
 
+        if payment.status == "approved":
+            return None  # уже подтверждён: повторное подтверждение не должно продлевать подписку ещё раз
+
         update_query = (
             update(Payment)
-            .where(Payment.id == payment_id)
+            .where(and_(Payment.id == payment_id, Payment.status != "approved"))
             .values(status="approved", processed_at=datetime.now())
             .returning(Payment)
         )
@@ -215,6 +221,19 @@ class PaymentDAL:
 
         # Возвращаем обновленный платеж вместо первоначального
         return (updated_payment, user, plan, currency, payment_method)
+
+    @staticmethod
+    async def revert_approval(payment_id: int) -> bool:
+        """Вернуть платёж из approved в pending, если после одобрения не удалось выдать подписку.
+        Тогда повторный вебхук или кнопка подтверждения отработают заново, а не ответят «уже обработан»."""
+        query = (
+            update(Payment)
+            .where(and_(Payment.id == payment_id, Payment.status == "approved"))
+            .values(status="pending", processed_at=None)
+            .returning(Payment.id)
+        )
+        result = await PaymentDAL.db.execute(query)
+        return result.scalar_one_or_none() is not None
 
     @staticmethod
     async def reject_payment(
@@ -239,7 +258,7 @@ class PaymentDAL:
 
         update_query = (
             update(Payment)
-            .where(Payment.id == payment_id)
+            .where(and_(Payment.id == payment_id, Payment.status != "approved"))
             .values(status="rejected", processed_at=datetime.now(), notes=reason)
             .returning(Payment)
         )
@@ -265,7 +284,7 @@ class PaymentDAL:
         """
         query = (
             update(Payment)
-            .where(Payment.id == payment_id)
+            .where(and_(Payment.id == payment_id, Payment.status == "pending"))
             .values(status="cancelled", processed_at=datetime.now())
             .returning(Payment.id)
         )
@@ -320,47 +339,37 @@ class PaymentDAL:
         Returns:
             Словарь со статистикой доходов
         """
-        query = select(Payment).where(Payment.status == "approved")
+        approved = Payment.status == "approved"
 
-        result = await PaymentDAL.db.fetch(query)
-        payments = [row[0] for row in result]
-
-        currency_stats = {}
-        for payment in payments:
-            currency_id = payment.currency_id
-            if currency_id in currency_stats:
-                currency_stats[currency_id] += payment.amount
-            else:
-                currency_stats[currency_id] = payment.amount
-
-        currency_codes = {}
-        for currency_id in currency_stats.keys():
-            query = select(Currency.code).where(Currency.id == currency_id)
-            code = await PaymentDAL.db.fetchval(query)
-            if code:
-                currency_codes[currency_id] = code
-
+        currency_rows = await PaymentDAL.db.fetch(
+            select(Payment.currency_id, Currency.code, func.sum(Payment.amount))
+            .select_from(Payment)
+            .outerjoin(Currency, Payment.currency_id == Currency.id)
+            .where(approved)
+            .group_by(Payment.currency_id, Currency.code)
+        )
         formatted_stats = {}
-        for currency_id, amount in currency_stats.items():
-            currency_code = currency_codes.get(currency_id, f"Unknown ({currency_id})")
-            formatted_stats[currency_code] = amount
+        for currency_id, code, total in currency_rows:
+            key = code or f"Unknown ({currency_id})"
+            formatted_stats[key] = formatted_stats.get(key, 0) + (total or 0)
+
+        method_rows = await PaymentDAL.db.fetch(
+            select(PaymentMethod.code, func.count(Payment.id))
+            .select_from(Payment)
+            .outerjoin(PaymentMethod, Payment.payment_method_id == PaymentMethod.id)
+            .where(approved)
+            .group_by(PaymentMethod.code)
+        )
+        payment_methods = {}
+        for method_code, count in method_rows:
+            key = method_code or "unknown"
+            payment_methods[key] = payment_methods.get(key, 0) + count
+
+        payment_count = sum(payment_methods.values())
 
         rub_total = formatted_stats.get("RUB", 0)
 
-        payment_count = len(payments)
-
         avg_payment_rub = rub_total / payment_count if payment_count and rub_total else 0
-
-        payment_methods = {}
-        for payment in payments:
-
-            method_query = select(PaymentMethod.code).where(PaymentMethod.id == payment.payment_method_id)
-            method_code = await PaymentDAL.db.fetchval(method_query) or "unknown"
-
-            if method_code in payment_methods:
-                payment_methods[method_code] += 1
-            else:
-                payment_methods[method_code] = 1
 
         return {
             "total_by_currency": formatted_stats,

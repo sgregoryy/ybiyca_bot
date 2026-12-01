@@ -29,20 +29,26 @@ def can(role: Optional[str], perm: str) -> bool:
 
 def perms_of(role: Optional[str]) -> List[str]:
     if role == "owner":
-        return ["users", "promo", "broadcast", "repairs", "services", "finance", "team", "audit", "settings"]
+        return ["users", "promo", "broadcast", "repairs", "services", "finance", "team", "audit", "settings", "manage_access"]
     return sorted(PERMS.get(role, set())) if role else []
 
 
-async def get_role(user_id: int) -> Optional[str]:
+async def get_role(user_id: int, *, fresh: bool = False) -> Optional[str]:
     if user_id in config.telegram.admin_ids:
         return "owner"
     hit = _CACHE.get(user_id)
-    if hit and time.time() - hit[0] < _TTL:
+    if hit and not fresh and time.monotonic() - hit[0] < _TTL:
         return hit[1]
     from src.db.DALS.staff import StaffDAL
     member = await StaffDAL.get(user_id)
-    role = member.role if member else None
-    _CACHE[user_id] = (time.time(), role)
+    role = member.role if member and member.role in ASSIGNABLE_ROLES else None
+    if len(_CACHE) >= 5000:
+        now = time.monotonic()
+        for key in [key for key, value in _CACHE.items() if now - value[0] >= _TTL]:
+            _CACHE.pop(key, None)
+        if len(_CACHE) >= 5000:
+            _CACHE.pop(next(iter(_CACHE)), None)
+    _CACHE[user_id] = (time.monotonic(), role)
     return role
 
 

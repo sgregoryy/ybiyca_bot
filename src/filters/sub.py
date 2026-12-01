@@ -77,7 +77,8 @@ class SubscriptionFilter(BaseFilter):
                 
             try:
                 member = await bot.get_chat_member(chat_id=channel_id, user_id=user_id)
-                if member.status in ['left', 'kicked', 'banned']:
+                if member.status in ('left', 'kicked', 'banned') or (
+                        member.status == 'restricted' and not getattr(member, 'is_member', False)):
                     # Если не подписан хотя бы на один канал
                     if isinstance(event, Message):
                         # Загружаем приветственное сообщение
@@ -105,9 +106,15 @@ class SubscriptionFilter(BaseFilter):
                             text=text,
                             reply_markup=keyboard
                         )
+                    if isinstance(event, CallbackQuery):
+                        await event.answer("Сначала подпишитесь на спонсорский канал", show_alert=True)
                     return False
             except Exception as e:
                 logger.error(f"Ошибка при проверке подписки на канал {channel_id}: {e}")
-                continue
+                if isinstance(event, CallbackQuery):
+                    await event.answer("Не удалось проверить подписку. Повторите позже", show_alert=True)
+                elif isinstance(event, Message):
+                    await event.answer("Проверка подписки временно недоступна. Повторите позже.")
+                return False
                 
         return True

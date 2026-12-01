@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.template
+__pycache__/
+*.py[cod]
+*.log
+logs/
+venv/
+.venv/
+.pytest_cache/
+.mypy_cache/
+channel_box_*.zip
+apply_*.py

@@ -50,7 +50,7 @@ def enabled_methods() -> list[tuple[str, str]]:
     methods = []
     if config.payment.manual_payment_enabled:
         methods.append(("manual", "💳 Картой (перевод + скриншот)"))
-    if config.payment.youkassa_enabled:
+    if config.payment.youkassa_for_services:
         methods.append(("youkassa", "💰 ЮKassa"))
     if config.payment.cryptobot_enabled:
         methods.append(("cryptobot", "💎 CryptoBot (крипта)"))
@@ -191,7 +191,8 @@ async def start_payment(callback: CallbackQuery, state: FSMContext):
         await state.update_data(order_id=order.id)
         await callback.message.edit_text(
             f"Вы выбрали: <b>{html.escape(service.name)}</b>\nСумма к оплате: <b>{service.price:g} ₽</b>\n\n"
-            f"💳 <b>Номер карты:</b> <code>{config.payment.manual_card_number}</code>\n"
+            f"{'📱 <b>Телефон:</b>' if str(config.payment.manual_card_number).startswith('+') else '💳 <b>Номер карты:</b>'} <code>{html.escape(config.payment.manual_card_number)}</code>\n"
+            f"{('🏦 <b>Банк:</b> ' + html.escape(config.payment.manual_bank_name) + '\n') if config.payment.manual_bank_name else ''}"
             f"👤 <b>Получатель:</b> {html.escape(config.payment.manual_recipient_name)}\n\n"
             "После оплаты отправьте сюда скриншот или фото чека. Мастер проверит и откроет доступ.",
             parse_mode="HTML",

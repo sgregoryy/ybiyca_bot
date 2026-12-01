@@ -1,4 +1,8 @@
+import asyncio
 import html
+import base64
+import hashlib
+import re
 import logging
 import math
 import time
@@ -8,8 +12,8 @@ from pathlib import Path
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from fastapi import APIRouter, Header, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import Response, HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field, field_validator
 
 from src.config import config
 from src.utils.roles import staff_ids
@@ -24,6 +28,7 @@ from src.utils import repair_status
 from src.utils.access_links import notify_admins_access_request
 from src.utils.crypto import decrypt
 from src.webapp.auth import validate_init_data
+from src.utils.subscription_clock import subscription_now
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +68,13 @@ async def _in_channel(user_id: int, tg_channel_id: int, fresh: bool) -> bool | N
         return None
     try:
         from src.utils.channel_access import check_user_channel_subscription
-        value = await check_user_channel_subscription(bot, user_id, tg_channel_id)
+        value = await check_user_channel_subscription(bot, user_id, tg_channel_id, strict=True)
     except Exception as e:
         logger.error(f"Не удалось проверить участие в канале: {e}")
         return None
     _prune(_member_cache, 600, ts=lambda v: v[0])
+    if len(_member_cache) >= 5000:
+        _member_cache.pop(next(iter(_member_cache)), None)
     _member_cache[key] = (time.time(), value)
     return value
 
@@ -85,14 +92,60 @@ def _auth(init_data: str) -> dict:
     return user
 
 
+def _app_csp() -> str:
+    """Allow only the known inline JS bundled with our Mini App."""
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.DOTALL)
+    hashes = ["'sha256-" + base64.b64encode(hashlib.sha256(code.encode()).digest()).decode() + "'"
+              for code in scripts]
+    return ("default-src 'self'; base-uri 'none'; object-src 'none'; "
+            "script-src 'self' https://telegram.org " + " ".join(hashes) + "; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; "
+            "connect-src 'self' https://telegram.org https://*.telegram.org; "
+            "img-src 'self' data: https:; form-action 'self'")
+
+
+_static_cache: dict[str, tuple[float, object]] = {}
+
+
+def _cached_by_mtime(key: str, path: Path, build):
+    """Результат build() держим в памяти, пока файл не изменился (сравниваем mtime)."""
+    mtime = path.stat().st_mtime
+    hit = _static_cache.get(key)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    value = build()
+    _static_cache[key] = (mtime, value)
+    return value
+
+
 @router.get("/app")
 async def app_page():
-    return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+    # Return a normal response rather than the vulnerable Range parser of old FileResponse.
+    index = STATIC_DIR / "index.html"
+    page, csp = _cached_by_mtime("index", index, lambda: (index.read_text(encoding="utf-8"), _app_csp()))
+    return HTMLResponse(page, headers={"Content-Security-Policy": csp})
 
 
 @router.get("/app/admin.js")
 async def admin_script():
-    return FileResponse(STATIC_DIR / "admin.js", media_type="application/javascript")
+    script = STATIC_DIR / "admin.js"
+    return Response(_cached_by_mtime("admin.js", script, script.read_bytes), media_type="application/javascript")
+
+
+@router.post("/api/app/invite")
+async def create_personal_invite(x_init_data: str = Header(default="")):
+    """Персональная ссылка-заявка на 10 минут, только при активной подписке."""
+    from src.utils.channel_access import create_personal_invite as make, InviteError, INVITE_TTL
+    user = _auth(x_init_data)
+    if not bot:
+        raise HTTPException(status_code=503, detail="Бот временно недоступен. Попробуйте позже")
+    try:
+        link, _ = await make(bot, user["id"])
+    except InviteError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    return {"invite_link": link, "expires_in": INVITE_TTL}
 
 
 @router.get("/api/app/data")
@@ -100,28 +153,37 @@ async def app_data(fresh: int = 0, x_init_data: str = Header(default="")):
     user = _auth(x_init_data)
 
     # Подписка пользователя (просроченную, которую cron ещё не деактивировал, не показываем)
+    # Независимые запросы к БД выполняем параллельно (у каждого своя сессия), а не по очереди
+    data, promo, channel_rows, repair_rows, paid_orders, role = await asyncio.gather(
+        SubscriptionDAL.get_by_telegram_id(user["id"]),
+        PromoDAL.get_active_for_user(user["id"]),
+        ChannelDAL.get_channels_with_plans(),
+        RepairDAL.list_by_user(user["id"]),
+        ServiceOrderDAL.get_paid_by_user(user["id"]),
+        roles.get_role(user["id"], fresh=True),
+    )
+
     subscription = None
-    data = await SubscriptionDAL.get_by_telegram_id(user["id"])
-    if data and data[0].end_date >= datetime.now(data[0].end_date.tzinfo):
+    if data and data[0].end_date >= subscription_now():
         sub, plan, _ = data
         channel = await ChannelDAL.get_by_id(plan.channel_id)
         in_channel = await _in_channel(user["id"], channel.channel_id, bool(fresh)) if channel else None
-        seconds_left = (sub.end_date - datetime.now(sub.end_date.tzinfo)).total_seconds()
+        seconds_left = (sub.end_date - subscription_now()).total_seconds()
         subscription = {
             "plan": plan.name,
             "end_date": sub.end_date.strftime("%d.%m.%Y"),
             "days_left": max(math.ceil(seconds_left / 86400), 0),
             "in_channel": in_channel,
-            # ссылку на закрытый канал отдаём только тем, у кого есть активная подписка
-            "invite_link": channel.invite_link if channel else None,
+            # Постоянную ссылку не отдаём в Mini App: её можно сохранить и переслать.
+            # Временная одноразовая ссылка создаётся отдельным авторизованным endpoint.
+            "invite_link": None,
             "channel": channel.name if channel else None,
         }
 
     # Каналы и тарифы (subscribed: в этом канале у пользователя уже есть подписка, покупка её продлит)
     subscribed_channel_id = data[1].channel_id if subscription and data else None
-    promo = await PromoDAL.get_active_for_user(user["id"])
     channels = []
-    for channel, plans in await ChannelDAL.get_channels_with_plans():
+    for channel, plans in channel_rows:
         if not channel.is_active or not plans:
             continue
         channels.append({
@@ -134,7 +196,6 @@ async def app_data(fresh: int = 0, x_init_data: str = Header(default="")):
             ],
         })
 
-    repair_rows = await RepairDAL.list_by_user(user["id"])
     warranties = await AdminStatsDAL.warranties_for([r.id for r in repair_rows])
     repairs = [
         {"warranty": _msk(warranties[r.id], "%d.%m.%Y") if r.id in warranties else None, "id": r.id, "model": r.model, "city": r.city, "status": r.status, "status_title": repair_status.title(r.status),
@@ -144,9 +205,8 @@ async def app_data(fresh: int = 0, x_init_data: str = Header(default="")):
     ]
     purchases = [
         {"service": svc.name, "amount": o.amount, "date": _msk(o.paid_at, "%d.%m.%Y") if o.paid_at else ""}
-        for o, svc in await ServiceOrderDAL.get_paid_by_user(user["id"])
+        for o, svc in paid_orders
     ]
-    role = await roles.get_role(user["id"])
     return {
         "admin": {"role": role, "perms": roles.perms_of(role)} if role else None,
         "promo": {"code": promo.code, "text": describe(promo)} if promo else None,
@@ -189,17 +249,51 @@ class RepairRequest(BaseModel):
     problem: str = Field(min_length=3, max_length=1000)
     contact: str = Field(default="", max_length=100)
 
+    @field_validator("city", "model", "problem", "contact", mode="before")
+    @classmethod
+    def strip_fields(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+# Повтор идентичной заявки в период кулдауна возвращает сохранённый результат,
+# в том числе если ответ потерялся. Только память процесса, без миграций БД.
+_repair_results: dict[int, tuple[float, str, dict]] = {}
+_repair_inflight: set[int] = set()
+
 
 @router.post("/api/app/repair")
 async def repair_request(req: RepairRequest, x_init_data: str = Header(default="")):
     user = _auth(x_init_data)
+    uid = user["id"]
     now = time.time()
-    if now - _last_request.get(user["id"], 0) < REQUEST_COOLDOWN:
+    fingerprint = hashlib.sha256(req.model_dump_json().encode()).hexdigest()
+    previous = _repair_results.get(uid)
+    if previous and now - previous[0] < REQUEST_COOLDOWN and previous[1] == fingerprint:
+        return previous[2]
+    if uid in _repair_inflight or now - _last_request.get(uid, 0) < REQUEST_COOLDOWN:
         raise HTTPException(status_code=429, detail="Подождите минуту перед следующей заявкой")
+    if not bot:
+        raise HTTPException(status_code=503, detail="Бот временно недоступен. Попробуйте позже")
     _prune(_last_request)
-    _last_request[user["id"]] = now
+    _prune(_repair_results, REQUEST_COOLDOWN, ts=lambda v: v[0])
+    _last_request[uid] = now
+    _repair_inflight.add(uid)
+    try:
+        admins = await staff_ids("repairs")
+        r = await RepairDAL.create(user, req.city, req.model, req.problem, req.contact)
+        # Запись уже зафиксирована. Не удаляем её из-за недоставленного сообщения.
+        result = {"ok": True, "id": r.id, "warning": "Заявка сохранена. Доставка уведомления пока не подтверждена."}
+        _repair_results[uid] = (time.time(), fingerprint, result)
+        sent = await _notify_repair(r, user, admins)
+        if sent:
+            result = {"ok": True, "id": r.id}
+            _repair_results[uid] = (time.time(), fingerprint, result)
+        return result
+    finally:
+        _repair_inflight.discard(uid)
 
-    r = await RepairDAL.create(user, req.city.strip(), req.model.strip(), req.problem.strip(), req.contact.strip())
+
+async def _notify_repair(r, user, admins) -> int:
     username = f"@{user['username']}" if user.get("username") else "нет username"
     text = (
         f"🔧 <b>Новая заявка на ремонт #{r.id}</b> (отправка СДЭК)\n\n"
@@ -211,21 +305,15 @@ async def repair_request(req: RepairRequest, x_init_data: str = Header(default="
     )
     markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть заявку", callback_data=f"rep:view:{r.id}")]])
     sent = 0
-    for admin_id in await staff_ids("repairs"):
+    for admin_id in admins:
         try:
             await bot.send_message(admin_id, text, parse_mode="HTML", reply_markup=markup)
             sent += 1
         except Exception as e:
             logger.error(f"Не удалось отправить заявку админу {admin_id}: {e}")
     if not sent:
-        # Заявку никто не увидел: убираем её и снимаем кулдаун, чтобы повтор не создал дубль
-        try:
-            await RepairDAL.delete(r.id)
-        except Exception as e:
-            logger.error(f"Не удалось удалить недоставленную заявку #{r.id}: {e}")
-        _last_request.pop(user["id"], None)
-        raise HTTPException(status_code=500, detail="Не удалось отправить заявку, попробуйте позже")
-    return {"ok": True, "id": r.id}
+        logger.warning("Заявка #%s сохранена, уведомление сотрудникам не доставлено", r.id)
+    return sent
 
 
 # ---------------- Услуги ----------------
@@ -244,6 +332,8 @@ async def app_services(x_init_data: str = Header(default="")):
 @router.post("/api/app/services/{service_id}/request")
 async def request_service_access(service_id: int, x_init_data: str = Header(default="")):
     user = _auth(x_init_data)
+    if not bot:
+        raise HTTPException(status_code=503, detail="Бот временно недоступен. Попробуйте позже")
     service = await ServiceDAL.get_by_id(service_id)
     if not service or not service.is_active:
         raise HTTPException(status_code=404, detail="Услуга недоступна")
@@ -254,7 +344,11 @@ async def request_service_access(service_id: int, x_init_data: str = Header(defa
     _prune(_last_svc_request)
     _last_svc_request[key] = time.time()
 
-    sent = await notify_admins_access_request(bot, user, service)
+    try:
+        sent = await notify_admins_access_request(bot, user, service)
+    except Exception:
+        _last_svc_request.pop(key, None)
+        raise
     if not sent:
         _last_svc_request.pop(key, None)
         raise HTTPException(status_code=500, detail="Не удалось отправить запрос, попробуйте позже")
@@ -287,8 +381,17 @@ h1{margin:0 0 4px;font-size:21px;font-weight:800;letter-spacing:-.02em}.m{color:
 
 
 def _page(body: str, script: str = "", status: int = 200) -> HTMLResponse:
+    # Access links may contain credentials. The page must not execute injected JS.
+    headers = dict(_NO_CACHE)
+    inline_code = script.removeprefix("<script>").removesuffix("</script>") if script else ""
+    script_hash = (" 'sha256-" + base64.b64encode(hashlib.sha256(inline_code.encode()).digest()).decode() + "'") if script else ""
+    headers["Content-Security-Policy"] = (
+        "default-src 'none'; base-uri 'none'; object-src 'none'; "
+        "script-src 'self'" + script_hash + "; style-src 'unsafe-inline'; connect-src 'self'; "
+        "form-action 'none'; img-src data:"
+    )
     return HTMLResponse(_ACCESS_PAGE.replace("__BODY__", body).replace("__SCRIPT__", script),
-                        status_code=status, headers=_NO_CACHE)
+                        status_code=status, headers=headers)
 
 
 def _link_error() -> HTMLResponse:
@@ -298,6 +401,8 @@ def _link_error() -> HTMLResponse:
 
 @router.get("/access/{token}")
 async def access_page(token: str):
+    if not 16 <= len(token) <= 128:
+        return _link_error()
     # Страница ничего секретного не показывает и счётчик не трогает —
     # так предпросмотр ссылки в Telegram не «сжигает» доступ.
     found = await AccessLinkDAL.get_by_token(token)
@@ -340,13 +445,25 @@ document.getElementById('show').onclick=async()=>{
 
 @router.post("/access/{token}/reveal")
 async def access_reveal(token: str):
+    if not 16 <= len(token) <= 128:
+        return JSONResponse({"detail": "Ссылка недействительна"}, status_code=410, headers=_NO_CACHE)
     found = await AccessLinkDAL.get_by_token(token)
     if not found or not AccessLinkDAL.is_valid(*found):
         return JSONResponse({"detail": "Ссылка недействительна или истекла"}, status_code=410, headers=_NO_CACHE)
     link, service = found
+    # Сначала расшифровываем: если ключ шифрования не подходит, открытие ссылки не списываем
+    try:
+        login = decrypt(service.login_enc)
+        password = decrypt(service.password_enc)
+    except Exception:
+        logger.exception("Не удалось расшифровать доступ услуги %s", service.id)
+        login = password = ""
+    if (service.login_enc and not login) or (service.password_enc and not password):
+        return JSONResponse({"detail": "Не удалось открыть доступ. Сообщите администратору, ссылка не потрачена"},
+                            status_code=503, headers=_NO_CACHE)
     if not await AccessLinkDAL.register_use(link.id):
         return JSONResponse({"detail": "Лимит открытий исчерпан"}, status_code=410, headers=_NO_CACHE)
     return JSONResponse(
-        {"login": decrypt(service.login_enc), "password": decrypt(service.password_enc), "url": service.access_url or ""},
+        {"login": login, "password": password, "url": service.access_url or ""},
         headers=_NO_CACHE,
     )

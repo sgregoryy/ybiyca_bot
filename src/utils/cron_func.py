@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timedelta
+from src.utils.subscription_clock import subscription_now
 from aiogram import Bot
 from sqlalchemy import and_, select, update
 
@@ -17,7 +18,7 @@ async def check_expired_subscriptions(bot: Bot):
     """
     Check for expired subscriptions, notify users, and remove them from channels
     """
-    now = datetime.now()
+    now = subscription_now()
 
     query = (
         select(Subscription, TariffPlan, User)
@@ -35,22 +36,51 @@ async def check_expired_subscriptions(bot: Bot):
     for row in expired_subscriptions:
         subscription, plan, user = row
         try:
-
-            await SubscriptionDAL.db.execute(
-                update(Subscription).where(Subscription.id == subscription.id).values(is_active=False)
-            )
+            # Renewal may happen after the original expired-subscription SELECT.
+            fresh = await SubscriptionDAL.get_by_id(subscription.id)
+            if not fresh or not fresh.is_active or fresh.end_date >= subscription_now():
+                continue
+            other = await SubscriptionDAL.get_all_active_by_telegram_id(user.user_id)
+            has_replacement = any(p.channel_id == plan.channel_id for sub, p, u in other)
+            if has_replacement:
+                await SubscriptionDAL.deactivate_subscription(subscription.id)
+                continue
 
             channel = await ChannelDAL.get_by_id(plan.channel_id)
 
             if channel and channel.is_active:
                 try:
-
+                    # Бан без разбана: иначе постоянная ссылка на канал пускает человека обратно бесплатно.
+                    # Бан снимается сам при новой оплате или выдаче тарифа.
                     await bot.ban_chat_member(chat_id=channel.channel_id, user_id=user.user_id)
-
-                    await bot.unban_chat_member(chat_id=channel.channel_id, user_id=user.user_id, only_if_banned=True)
+                    # Recheck after external Telegram API: if a renewal raced with the ban,
+                    # restore membership eligibility (paid customers must not remain banned).
+                    fresh = await SubscriptionDAL.get_by_id(subscription.id)
+                    other = await SubscriptionDAL.get_all_active_by_telegram_id(user.user_id)
+                    if (fresh and fresh.end_date >= subscription_now() and fresh.is_active) or any(
+                            p.channel_id == plan.channel_id for sub, p, u in other):
+                        await bot.unban_chat_member(chat_id=channel.channel_id, user_id=user.user_id,
+                                                    only_if_banned=True)
+                        continue
                     logger.info(f"User {user.user_id} removed from channel {channel.channel_id}")
                 except Exception as e:
                     logger.error(f"Failed to remove user {user.user_id} from channel {channel.channel_id}: {e}")
+                    for admin_id in config.telegram.admin_ids:
+                        try:
+                            await bot.send_message(
+                                admin_id,
+                                f"⚠️ Подписка клиента {user.user_id} закончилась, но убрать его из канала "
+                                f"«{channel.name}» не удалось. Проверьте права бота и удалите вручную.")
+                        except Exception:
+                            pass
+                    continue  # Retry banning next hour rather than hiding an active channel member.
+
+            await SubscriptionDAL.db.execute(
+                update(Subscription).where(Subscription.id == subscription.id,
+                                           Subscription.is_active.is_(True),
+                                           Subscription.end_date < subscription_now())
+                .values(is_active=False)
+            )
 
             message_text = (
                 f"📅 Ваша подписка на тариф «{plan.name}» истекла.\n\n"
@@ -66,16 +96,31 @@ async def check_expired_subscriptions(bot: Bot):
             logger.error(f"Error processing expired subscription for user {user.user_id}: {e}")
 
 
-async def check_subscriptions_ending_soon(bot: Bot, days_threshold: int = 1):
-    """
-    Check for subscriptions that will expire soon and notify users
+def _days_word(n: int) -> str:
+    """Русское склонение для 1/2-4/5+ (достаточно для наших порогов 1 и 3)."""
+    n = abs(int(n)) % 100
+    n1 = n % 10
+    if 11 <= n <= 14:
+        return "дней"
+    if n1 == 1:
+        return "день"
+    if 2 <= n1 <= 4:
+        return "дня"
+    return "дней"
 
-    Args:
-        bot: Bot instance
-        days_threshold: Number of days before expiration to send notification
+
+async def check_subscriptions_ending_soon(bot: Bot, notify_days=(1, 3)):
     """
-    now = datetime.now()
-    threshold_date = now + timedelta(days=days_threshold)
+    Уведомляет пользователей, у которых подписка истекает ровно через N дней.
+
+    Раньше два cron'а с days_threshold=1 и 3 слали текст с параметром порога,
+    а не с реальным остатком: при 1 дне до конца уходило «через 3 дня».
+    Теперь считаем календарные дни до end_date и шлём только если остаток
+    точно совпадает с одним из notify_days (по умолчанию 1 и 3).
+    """
+    now = subscription_now()
+    max_days = max(notify_days) if notify_days else 3
+    threshold_date = now + timedelta(days=max_days)
 
     query = (
         select(Subscription, TariffPlan, User)
@@ -89,28 +134,29 @@ async def check_subscriptions_ending_soon(bot: Bot, days_threshold: int = 1):
     ending_soon = await SubscriptionDAL.db.fetch(query)
 
     if not ending_soon:
-        logger.info(f"No subscriptions expiring in {days_threshold} days found")
+        logger.info("No subscriptions in notification window found")
         return
 
+    notify_set = set(int(d) for d in notify_days)
     for row in ending_soon:
         subscription, plan, user = row
         try:
-
-            days_word = "день"
-            if 2 <= days_threshold <= 4:
-                days_word = "дня"
-            elif days_threshold >= 5:
-                days_word = "дней"
+            days_left = (subscription.end_date.date() - now.date()).days
+            if days_left not in notify_set:
+                continue
 
             message_text = (
-                f"⚠️ Ваша подписка на тариф «{plan.name}» истечет через {days_threshold} {days_word}.\n\n"
+                f"⚠️ Ваша подписка на тариф «{plan.name}» истечет через {days_left} {_days_word(days_left)}.\n\n"
                 f"Чтобы продлить доступ, воспользуйтесь командой /start или "
                 f"нажмите на кнопку «💼 Тарифы» в меню бота."
             )
 
             await bot.send_message(chat_id=user.user_id, text=message_text)
 
-            logger.info(f"Notification about subscription expiration sent to user {user.user_id}")
+            logger.info(
+                f"Notification about subscription expiration sent to user {user.user_id} "
+                f"(days_left={days_left})"
+            )
 
         except Exception as e:
             logger.error(f"Error sending expiration notification to user {user.user_id}: {e}")

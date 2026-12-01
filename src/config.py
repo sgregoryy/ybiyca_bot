@@ -3,6 +3,7 @@ import logging
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional
 from dotenv import load_dotenv
+from sqlalchemy.engine import URL
 from aiocryptopay import AioCryptoPay, Networks
 
 # Configure logging
@@ -19,9 +20,16 @@ class DatabaseConfig:
     database: str
     
     @property
-    def url(self) -> str:
-        """Get database connection URL"""
-        return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.database}"
+    def url(self) -> URL:
+        """Create a safely escaped DB URL (passwords may contain @, /, #, etc.)."""
+        return URL.create(
+            drivername="postgresql+asyncpg",
+            username=self.user,
+            password=self.password,
+            host=self.host,
+            port=int(self.port),
+            database=self.database,
+        )
 
 
 @dataclass
@@ -52,15 +60,19 @@ class PaymentConfig:
     manual_payment_enabled: bool = True
     manual_card_number: str = ""
     manual_recipient_name: str = ""
+    manual_bank_name: str = ""  # например «Сбербанк»
     manual_channel_id: str = ""
     
     stars_enabled: bool = False
     
     available_methods: List[str] = None
     
-    youkassa_enabled: bool = False
+    youkassa_enabled: bool = False  # шлюз настроен (ключи + webhook)
     youkassa_shop_id: Optional[str] = None
     youkassa_secret_key: Optional[str] = None
+    # Независимые переключатели: можно разрешить ЮKassa только подпискам или только услугам
+    youkassa_for_subscriptions: bool = False
+    youkassa_for_services: bool = False
     
     tinkoff_enabled: bool = False
     tinkoff_terminal_key: Optional[str] = None
@@ -68,10 +80,16 @@ class PaymentConfig:
     
     cryptobot_enabled: bool = False
     cryptobot_token: Optional[str] = None
+    usdt_rub_rate: float = 90.0
     
     @property
     def cryptobot(self) -> AioCryptoPay:
-        return AioCryptoPay(token=self.cryptobot_token, network=Networks.MAIN_NET)
+        # Один клиент на токен: раньше на каждое обращение создавался новый, и их HTTP-сессии не закрывались
+        cached = self.__dict__.get("_cryptobot_client")
+        if cached is None or cached[0] != self.cryptobot_token:
+            cached = (self.cryptobot_token, AioCryptoPay(token=self.cryptobot_token, network=Networks.MAIN_NET))
+            self.__dict__["_cryptobot_client"] = cached
+        return cached[1]
 
 
 @dataclass
@@ -153,18 +171,47 @@ def load_config(env_path: Optional[str] = None) -> Config:
     if stars_enabaled:
         payment_methods.append('stars')
     
-    youkassa_enabled = os.getenv('YOUKASSA_ENABLED', '').lower() in ('true', '1', 'yes')
-    if youkassa_enabled and os.getenv('YOUKASSA_SHOP_ID') and os.getenv('YOUKASSA_SECRET_KEY'):
+    youkassa_enabled = (
+        os.getenv('YOUKASSA_ENABLED', '').lower() in ('true', '1', 'yes')
+        and bool(os.getenv('YOUKASSA_SHOP_ID'))
+        and bool(os.getenv('YOUKASSA_SECRET_KEY'))
+    )
+    # По умолчанию оба канала включены, если шлюз настроен.
+    # Можно выключить отдельно: YOUKASSA_FOR_SUBSCRIPTIONS=false или YOUKASSA_FOR_SERVICES=false
+    def _flag(name: str, default_when_gateway: bool) -> bool:
+        raw = os.getenv(name)
+        if raw is None or raw.strip() == '':
+            return default_when_gateway
+        return raw.lower() in ('true', '1', 'yes')
+
+    youkassa_for_subscriptions = youkassa_enabled and _flag('YOUKASSA_FOR_SUBSCRIPTIONS', True)
+    youkassa_for_services = youkassa_enabled and _flag('YOUKASSA_FOR_SERVICES', True)
+
+    if youkassa_for_subscriptions:
         payment_methods.append('youkassa')
     
-    tinkoff_enabled = os.getenv('TINKOFF_ENABLED', '').lower() in ('true', '1', 'yes')
-    if tinkoff_enabled and os.getenv('TINKOFF_TERMINAL_KEY') and os.getenv('TINKOFF_SECRET_KEY'):
+    tinkoff_enabled = (
+        os.getenv('TINKOFF_ENABLED', '').lower() in ('true', '1', 'yes')
+        and bool(os.getenv('TINKOFF_TERMINAL_KEY'))
+        and bool(os.getenv('TINKOFF_SECRET_KEY'))
+    )
+    if tinkoff_enabled:
         payment_methods.append('tinkoff')
-    
-    cryptobot_enabled = os.getenv('CRYPTOBOT_ENABLED', '').lower() in ('true', '1', 'yes')
-    if cryptobot_enabled and os.getenv('CRYPTOBOT_TOKEN'):
+
+    cryptobot_enabled = (
+        os.getenv('CRYPTOBOT_ENABLED', '').lower() in ('true', '1', 'yes')
+        and bool(os.getenv('CRYPTOBOT_TOKEN'))
+    )
+    if cryptobot_enabled:
         payment_methods.append('cryptobot')
     
+    try:
+        usdt_rub_rate = float(os.getenv('USDT_RUB_RATE', '90'))
+        if not 0 < usdt_rub_rate < 1_000_000:
+            raise ValueError('rate outside allowed range')
+    except ValueError as exc:
+        raise ValueError('USDT_RUB_RATE должен быть положительным числом') from exc
+
     default_plans = [
         {"name": "1 месяц", "code": "1_month", "price": 999, "duration_days": 30, "display_order": 1},
         {"name": "3 месяца", "code": "3_months", "price": 2900, "duration_days": 90, "display_order": 2},
@@ -226,15 +273,19 @@ def load_config(env_path: Optional[str] = None) -> Config:
             manual_payment_enabled=manual_payment_enabled,
             manual_card_number=os.getenv('MANUAL_CARD_NUMBER', ''),
             manual_recipient_name=os.getenv('MANUAL_RECIPIENT_NAME', ''),
+            manual_bank_name=os.getenv('MANUAL_BANK_NAME', ''),
             manual_channel_id=os.getenv('MANUAL_CHANNEL_ID', ''),
             youkassa_enabled=youkassa_enabled,
             youkassa_shop_id=os.getenv('YOUKASSA_SHOP_ID'),
             youkassa_secret_key=os.getenv('YOUKASSA_SECRET_KEY'),
+            youkassa_for_subscriptions=youkassa_for_subscriptions,
+            youkassa_for_services=youkassa_for_services,
             tinkoff_enabled=tinkoff_enabled,
             tinkoff_terminal_key=os.getenv('TINKOFF_TERMINAL_KEY'),
             tinkoff_secret_key=os.getenv('TINKOFF_SECRET_KEY'),
             cryptobot_enabled=cryptobot_enabled,
             cryptobot_token=os.getenv('CRYPTOBOT_TOKEN'),
+            usdt_rub_rate=usdt_rub_rate,
             stars_enabled=stars_enabaled,
             available_methods=payment_methods,
         ),

@@ -24,6 +24,20 @@ def btn(t, d): return InlineKeyboardButton(text=t, callback_data=d)
 def kb(rows): return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _payment_label(r) -> str:
+    method = getattr(r, "payment_method", None)
+    status = getattr(r, "payment_status", None)
+    if status == "paid":
+        return f"✅ оплачено ({method or '—'})"
+    if method == "youkassa" and status == "pending":
+        return "⏳ ссылка ЮKassa отправлена"
+    if method == "manual" and status == "pending":
+        return "⏳ реквизиты отправлены"
+    if r.price:
+        return "не выставлена"
+    return "—"
+
+
 def _actor(event):
     return audit.who(event.from_user)
 
@@ -49,11 +63,19 @@ async def show(callback: CallbackQuery, repair_id: int):
     if not r:
         await callback.answer("Не найдено", show_alert=True)
         return
-    await callback.message.edit_text(await card(r), parse_mode="HTML", reply_markup=kb([
+    rows = [
         [btn("🔄 Сменить статус", f"rep:sts:{r.id}")],
         [btn("💰 Стоимость", f"rep:price:{r.id}"), btn("📮 Трек обратно", f"rep:track:{r.id}")],
+    ]
+    if r.price and getattr(r, "payment_status", None) != "paid":
+        rows.append([btn("💳 Выставить оплату", f"rep:pay:{r.id}")])
+    if getattr(r, "payment_status", None) == "pending" and getattr(r, "payment_method", None) == "manual":
+        rows.append([btn("✅ Отметить оплаченным", f"rep:paid:{r.id}")])
+    rows += [
         [btn("📝 Заметка", f"rep:note:{r.id}"), btn("🛡 Гарантия", f"rep:war:{r.id}")],
-        [btn("◀️ К списку", "admin:repairs")]]))
+        [btn("◀️ К списку", "admin:repairs")],
+    ]
+    await callback.message.edit_text(await card(r), parse_mode="HTML", reply_markup=kb(rows))
     await callback.answer()
 
 
@@ -258,3 +280,130 @@ async def got_warranty_days(message: Message, state: FSMContext):
     r = await RepairDAL.get(rid)
     await message.answer("✅ Гарантия сохранена.\n\n" + await card(r), parse_mode="HTML",
                          reply_markup=kb([[btn("◀️ К заявке", f"rep:view:{rid}")]]))
+
+
+# ---------------- выставление оплаты клиенту ----------------
+@router.callback_query(F.data.startswith("rep:pay:"))
+async def ask_pay_method(callback: CallbackQuery):
+    """Админ выбирает, как клиент должен оплатить ремонт."""
+    rid = int(callback.data.split(":")[2])
+    r = await RepairDAL.get(rid)
+    if not r or not r.price:
+        await callback.answer("Сначала укажите стоимость", show_alert=True)
+        return
+    if getattr(r, "payment_status", None) == "paid":
+        await callback.answer("Уже оплачено", show_alert=True)
+        return
+
+    from src.config import config
+    rows = []
+    if config.payment.youkassa_enabled:
+        rows.append([btn("💰 ЮKassa (ссылка клиенту)", f"rep:paym:{rid}:youkassa")])
+    if config.payment.manual_payment_enabled and config.payment.manual_card_number:
+        rows.append([btn("💳 Перевод на карту", f"rep:paym:{rid}:manual")])
+    if not rows:
+        await callback.answer("Нет доступных способов оплаты (проверьте .env)", show_alert=True)
+        return
+    rows.append([btn("◀️ Назад", f"rep:view:{rid}")])
+    await callback.message.edit_text(
+        f"💳 <b>Как клиент оплатит ремонт #{rid}?</b>\n\n"
+        f"Сумма: <b>{r.price:g} ₽</b>\n"
+        f"Клиент: {html.escape(r.full_name or '')}\n\n"
+        f"Выберите способ — клиенту уйдёт сообщение с ссылкой или реквизитами.",
+        parse_mode="HTML",
+        reply_markup=kb(rows),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("rep:paym:"))
+async def send_pay_request(callback: CallbackQuery):
+    """Отправляет клиенту ссылку ЮKassa или реквизиты перевода."""
+    parts = callback.data.split(":")
+    rid = int(parts[2])
+    method = parts[3]
+    r = await RepairDAL.get(rid)
+    if not r or not r.price:
+        await callback.answer("Заявка не найдена или нет цены", show_alert=True)
+        return
+
+    from src.config import config
+    aid, aname = _actor(callback)
+
+    if method == "youkassa":
+        if not config.payment.youkassa_enabled:
+            await callback.answer("ЮKassa выключена", show_alert=True)
+            return
+        from src.payments.service_orders import create_repair_yookassa_payment
+        url = await create_repair_yookassa_payment(r)
+        if not url:
+            await callback.answer("Не удалось создать ссылку ЮKassa", show_alert=True)
+            return
+        try:
+            await callback.bot.send_message(
+                r.tg_user_id,
+                f"💳 <b>Оплата ремонта #{r.id}</b>\n\n"
+                f"📱 {html.escape(r.model)}\n"
+                f"Сумма: <b>{r.price:g} ₽</b>\n\n"
+                f"Нажмите кнопку ниже, чтобы оплатить онлайн:",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text=f"💰 Оплатить {r.price:g} ₽", url=url)]
+                ]),
+            )
+        except Exception as e:
+            logger.error(f"Не удалось отправить ссылку оплаты клиенту {r.tg_user_id}: {e}")
+            await callback.answer("Клиенту не удалось отправить сообщение", show_alert=True)
+            return
+        await audit.log(aid, "Оплата ремонта", f"#{rid}", "выставлена ЮKassa", aname)
+        await callback.answer("Ссылка ЮKassa отправлена клиенту")
+        await show(callback, rid)
+        return
+
+    if method == "manual":
+        bank = config.payment.manual_bank_name
+        bank_line = f"🏦 <b>Банк:</b> {html.escape(bank)}\n" if bank else ""
+        req = config.payment.manual_card_number or ""
+        req_label = "📱 <b>Телефон:</b>" if req.startswith("+") or (req.isdigit() and len(req) >= 10) else "💳 <b>Номер карты:</b>"
+        text = (
+            f"💳 <b>Оплата ремонта #{r.id}</b>\n\n"
+            f"📱 {html.escape(r.model)}\n"
+            f"Сумма: <b>{r.price:g} ₽</b>\n\n"
+            f"{bank_line}"
+            f"{req_label} <code>{html.escape(req)}</code>\n"
+            f"👤 <b>Получатель:</b> {html.escape(config.payment.manual_recipient_name)}\n\n"
+            f"Переведите указанную сумму и напишите мастеру — он подтвердит оплату."
+        )
+        try:
+            await callback.bot.send_message(r.tg_user_id, text, parse_mode="HTML")
+        except Exception as e:
+            logger.error(f"Не удалось отправить реквизиты клиенту {r.tg_user_id}: {e}")
+            await callback.answer("Клиенту не удалось отправить сообщение", show_alert=True)
+            return
+        await RepairDAL.update(rid, payment_method="manual", payment_status="pending")
+        await audit.log(aid, "Оплата ремонта", f"#{rid}", "выставлен перевод на карту", aname)
+        await callback.answer("Реквизиты отправлены клиенту")
+        await show(callback, rid)
+        return
+
+    await callback.answer("Неизвестный способ", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("rep:paid:"))
+async def mark_repair_paid(callback: CallbackQuery):
+    """Админ вручную подтверждает перевод по карте."""
+    rid = int(callback.data.split(":")[2])
+    r = await RepairDAL.get(rid)
+    if not r:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    if getattr(r, "payment_status", None) == "paid":
+        await callback.answer("Уже оплачено")
+        await show(callback, rid)
+        return
+    from src.payments.service_orders import finalize_repair_payment
+    aid, aname = _actor(callback)
+    await finalize_repair_payment(rid)
+    await audit.log(aid, "Оплата ремонта", f"#{rid}", "отмечена вручную", aname)
+    await callback.answer("Отмечено оплаченным")
+    await show(callback, rid)

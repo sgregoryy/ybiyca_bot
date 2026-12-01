@@ -1,3 +1,4 @@
+import html
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from src.db.DALS.channel import ChannelDAL
@@ -23,20 +24,26 @@ async def approve_payment(callback: CallbackQuery):
     result = await PaymentDAL.approve_payment(payment_id)
     
     if not result:
-        await callback.answer("Платеж не найден", show_alert=True)
+        await callback.answer("Платёж не найден или уже обработан", show_alert=True)
         return
     
     payment, user, plan, currency, payment_method = result
     
-    subscription_result = await SubscriptionDAL.create_subscription(user.id, plan.id)
+    try:
+        subscription_result = await SubscriptionDAL.create_subscription(user.id, plan.id)
+    except Exception:
+        logger.exception(f"Ошибка выдачи подписки по платежу {payment.id}")
+        subscription_result = None
     
     if not subscription_result:
-        await callback.answer("Ошибка при создании подписки", show_alert=True)
+        # Возвращаем платёж в ожидание, иначе повторное нажатие ответит «уже обработан», а подписки не будет
+        await PaymentDAL.revert_approval(payment.id)
+        await callback.answer("Ошибка при создании подписки. Платёж возвращён в ожидание, попробуйте ещё раз", show_alert=True)
         return
     
     subscription, plan = subscription_result
     aid, aname = audit.who(callback.from_user)
-    await audit.log(aid, "Подтвердил оплату подписки", f"платёж #{payment.id}", f"{user.full_name}: {plan.name}, {payment.amount:g}", aname)
+    await audit.log(aid, "Подтвердил оплату подписки", f"платёж #{payment.id}", f"{html.escape(str(user.full_name or ''))}: {html.escape(str(plan.name or ''))}, {payment.amount:g}", aname)
     
     channel = await ChannelDAL.get_by_id(plan.channel_id)
     
@@ -44,13 +51,13 @@ async def approve_payment(callback: CallbackQuery):
         chat_id=user.user_id,
         text=(
             f"✅ <b>Ваш платеж подтвержден!</b>\n\n"
-            f"Вы успешно оформили подписку на тариф: {plan.name}\n"
+            f"Вы успешно оформили подписку на тариф: {html.escape(str(plan.name or ''))}\n"
             f"Срок действия: до {subscription.end_date.strftime('%d.%m.%Y')}\n"
             f"Спасибо за покупку!"
         ),
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text='Ссылка', url=channel.invite_link)]
+                [InlineKeyboardButton(text='🔑 Получить ссылку на канал', callback_data='inv:get')]
             ]
         ),
         parse_mode='HTML'
@@ -61,10 +68,10 @@ async def approve_payment(callback: CallbackQuery):
     await callback.message.edit_caption(
         caption=(
             f"✅ <b>Платеж подтвержден</b>\n\n"
-            f"👤 Пользователь: {user.full_name} (@{user.username})\n"
-            f"💰 Сумма: {payment.amount} {currency.symbol}\n"
-            f"💳 Способ оплаты: {payment_method.name}\n"
-            f"📋 Тариф: {plan.name}\n"
+            f"👤 Пользователь: {html.escape(str(user.full_name or ''))} (@{html.escape(str(user.username or ''))})\n"
+            f"💰 Сумма: {payment.amount} {html.escape(str(currency.symbol))}\n"
+            f"💳 Способ оплаты: {html.escape(str(payment_method.name or ''))}\n"
+            f"📋 Тариф: {html.escape(str(plan.name or ''))}\n"
             f"🆔 ID платежа: {payment.id}"
         ), parse_mode='HTML'
     )
@@ -78,19 +85,19 @@ async def reject_payment(callback: CallbackQuery):
     result = await PaymentDAL.reject_payment(payment_id)
     
     if not result:
-        await callback.answer("Платеж не найден", show_alert=True)
+        await callback.answer("Платеж не найден или уже подтверждён", show_alert=True)
         return
     
     payment, user, plan, currency, payment_method = result
     
     aid, aname = audit.who(callback.from_user)
-    await audit.log(aid, "Отклонил оплату подписки", f"платёж #{payment.id}", f"{user.full_name}: {plan.name}, {payment.amount:g}", aname)
+    await audit.log(aid, "Отклонил оплату подписки", f"платёж #{payment.id}", f"{html.escape(str(user.full_name or ''))}: {html.escape(str(plan.name or ''))}, {payment.amount:g}", aname)
     await callback.bot.send_message(
         chat_id=user.user_id,
         text=(
             f"❌ <b>Ваш платеж отклонен</b>\n\n"
-            f"К сожалению, ваш платеж на сумму {payment.amount} {currency.symbol} "
-            f"за тариф \"{plan.name}\" был отклонен.\n"
+            f"К сожалению, ваш платеж на сумму {payment.amount} {html.escape(str(currency.symbol))} "
+            f"за тариф \"{html.escape(str(plan.name or ''))}\" был отклонен.\n"
             f"Пожалуйста, проверьте правильность оплаты или свяжитесь с администратором для уточнения деталей."
         ), parse_mode='HTML'
     )
@@ -100,10 +107,10 @@ async def reject_payment(callback: CallbackQuery):
     await callback.message.edit_caption(
         caption=(
             f"❌ <b>Платеж отклонен</b>\n\n"
-            f"👤 Пользователь: {user.full_name} (@{user.username})\n"
-            f"💰 Сумма: {payment.amount} {currency.symbol}\n"
-            f"💳 Способ оплаты: {payment_method.name}\n"
-            f"📋 Тариф: {plan.name}\n"
+            f"👤 Пользователь: {html.escape(str(user.full_name or ''))} (@{html.escape(str(user.username or ''))})\n"
+            f"💰 Сумма: {payment.amount} {html.escape(str(currency.symbol))}\n"
+            f"💳 Способ оплаты: {html.escape(str(payment_method.name or ''))}\n"
+            f"📋 Тариф: {html.escape(str(plan.name or ''))}\n"
             f"🆔 ID платежа: {payment.id}"
         ), parse_mode='HTML'
-    )
+    )

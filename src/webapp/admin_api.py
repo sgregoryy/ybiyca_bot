@@ -4,7 +4,7 @@ import math
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from src.db.DALS.admin_ext import AdminStatsDAL, REPAIR_FILTERS, fmt_msk
@@ -16,6 +16,8 @@ from src.services import admin_ops
 from src.services.admin_ops import OpError
 from src.utils import repair_status, roles
 from src.webapp import api as base
+from src.utils.subscription_clock import subscription_now
+from src.utils import access_control, audit
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["MiniAppAdmin"])
@@ -24,7 +26,7 @@ router = APIRouter(prefix="/api/admin", tags=["MiniAppAdmin"])
 async def _staff(init_data: str, perm: Optional[str] = None):
     """Возвращает (user, role, actor_name). 401 — не из Telegram, 403 — нет прав."""
     user = base._auth(init_data)
-    role = await roles.get_role(user["id"])
+    role = await roles.get_role(user["id"], fresh=True)
     if not role or (perm and not roles.can(role, perm)):
         raise HTTPException(status_code=403, detail="Недостаточно прав")
     name = user.get("first_name", "") + (f" (@{user['username']})" if user.get("username") else "")
@@ -56,9 +58,10 @@ async def summary(x_init_data: str = Header(default="")):
         out["expiring_3"] = len(await SubscriptionDAL.get_expiring_soon(3))
         out["new_users_today"] = await AdminStatsDAL.new_users_today()
     if roles.can(role, "finance"):
-        fin = await AdminStatsDAL.finance_summary()
+        income = await AdminStatsDAL.income_rows()  # один проход по платежам на весь запрос
+        fin = await AdminStatsDAL.finance_summary(income)
         out["finance"] = {k: fin[k] for k in ("today", "week", "month", "all", "count_month", "subs_month", "svc_month")}
-        out["chart"] = [{"d": d, "v": v} for d, v in await AdminStatsDAL.revenue_by_day(14)]
+        out["chart"] = [{"d": d, "v": v} for d, v in await AdminStatsDAL.revenue_by_day(14, income)]
         out["pending_payments"] = await PaymentDAL.count_pending()
     return out
 
@@ -89,7 +92,7 @@ async def _repair_detail(repair_id: int) -> dict:
 
 
 @router.get("/repairs")
-async def repairs(f: str = "open", q: str = "", x_init_data: str = Header(default="")):
+async def repairs(f: str = Query(default="open", max_length=40), q: str = Query(default="", max_length=100), x_init_data: str = Header(default="")):
     await _staff(x_init_data, "repairs")
     items = await (AdminStatsDAL.repairs_search(q) if q.strip() else AdminStatsDAL.repairs_by_filter(f))
     warranties = await AdminStatsDAL.warranties_for([r.id for r in items])
@@ -109,7 +112,7 @@ class StatusBody(BaseModel):
 
 
 class PriceBody(BaseModel):
-    price: float = Field(ge=0, le=10_000_000)
+    price: float = Field(ge=0, le=10_000_000, allow_inf_nan=False)
 
 
 class TrackBody(BaseModel):
@@ -167,9 +170,13 @@ async def _client_card(tg_id: int) -> dict:
     u, sub, plan = ov["user"], ov["sub"], ov["plan"]
     return {
         "tg_id": u.user_id, "name": u.full_name or "", "username": u.username or "",
+        "blocked": access_control.blocked(u),
+        "blocked_until": (u.blocked_until.strftime("%d.%m.%Y %H:%M UTC") if u.blocked_until else None),
+        "block_reason": u.block_reason or "", "muted": access_control.muted(u),
+        "muted_until": (u.muted_until.strftime("%d.%m.%Y %H:%M UTC") if u.muted_until else None),
         "since": u.created_at.strftime("%d.%m.%Y") if u.created_at else "",
         "sub": ({"plan": plan.name, "end": sub.end_date.strftime("%d.%m.%Y"), "active": ov["sub_active"],
-                 "days_left": max(math.ceil((sub.end_date - datetime.now()).total_seconds() / 86400), 0)}
+                 "days_left": max(math.ceil((sub.end_date - subscription_now()).total_seconds() / 86400), 0)}
                 if sub else None),
         "total_rub": ov["total_rub"],
         "payments": [{"d": fmt_msk(p.processed_at or p.created_at, "%d.%m.%y"), "amount": p.amount, "cur": cur} for p, cur in ov["payments"]],
@@ -179,7 +186,7 @@ async def _client_card(tg_id: int) -> dict:
 
 
 @router.get("/clients")
-async def clients(q: str = "", x_init_data: str = Header(default="")):
+async def clients(q: str = Query(default="", max_length=100), x_init_data: str = Header(default="")):
     await _staff(x_init_data, "users")
     if len(q.strip()) < 2:
         return {"items": []}
@@ -200,7 +207,8 @@ async def plans(x_init_data: str = Header(default="")):
 
 
 class GrantBody(BaseModel):
-    plan_id: int
+    plan_id: int = Field(gt=0)
+    days: Optional[int] = Field(default=None, ge=1, le=3650)  # свой срок подарка; пусто = срок тарифа
 
 
 @router.post("/clients/{tg_id}/extend")
@@ -213,14 +221,86 @@ async def client_extend(tg_id: int, body: DaysBody, x_init_data: str = Header(de
 @router.post("/clients/{tg_id}/grant")
 async def client_grant(tg_id: int, body: GrantBody, x_init_data: str = Header(default="")):
     user, _, name = await _staff(x_init_data, "users")
-    await _run(admin_ops.grant_plan(_bot(), user["id"], tg_id, body.plan_id, name))
+    await _run(admin_ops.grant_plan(_bot(), user["id"], tg_id, body.plan_id, name, body.days))
+    return await _client_card(tg_id)
+
+
+class SwitchBody(BaseModel):
+    plan_id: int = Field(gt=0)
+    preserve_until: bool = True
+
+
+@router.post("/clients/{tg_id}/switch")
+async def client_switch(tg_id: int, body: SwitchBody, x_init_data: str = Header(default="")):
+    actor, _, name = await _staff(x_init_data, "users")
+    await _run(admin_ops.switch_plan(_bot(), actor["id"], tg_id, body.plan_id,
+                                     body.preserve_until, name))
     return await _client_card(tg_id)
 
 
 @router.post("/clients/{tg_id}/revoke")
 async def client_revoke(tg_id: int, x_init_data: str = Header(default="")):
     user, _, name = await _staff(x_init_data, "users")
-    await _run(admin_ops.revoke(_bot(), user["id"], tg_id, name))
+    failed = await _run(admin_ops.revoke(_bot(), user["id"], tg_id, name))
+    card = await _client_card(tg_id)
+    if failed:
+        card["warning"] = ("Подписка отозвана, но убрать клиента из канала не удалось: " + ", ".join(failed)
+                           + ". Проверьте, что бот админ канала, и удалите клиента вручную.")
+    return card
+
+
+# ---------------- ограничения доступа: только владелец ----------------
+class RestrictionBody(BaseModel):
+    days: Optional[int] = Field(default=None, ge=1, le=3650)
+    reason: str = Field(default="", max_length=500)
+
+
+async def _target_for_restriction(actor_id: int, tg_id: int):
+    if actor_id == tg_id or await roles.get_role(tg_id, fresh=True):
+        raise HTTPException(status_code=403, detail="Нельзя ограничивать доступ владельца или сотрудника")
+    from src.db.DALS.user import UserDAL
+    user = await UserDAL.get_by_telegram_id(tg_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Клиент не найден")
+    return user
+
+
+@router.post("/clients/{tg_id}/block")
+async def client_block(tg_id: int, body: RestrictionBody, x_init_data: str = Header(default="")):
+    actor, _, name = await _staff(x_init_data, "manage_access")
+    await _target_for_restriction(actor["id"], tg_id)
+    await access_control.set_block(tg_id, body.days, body.reason)
+    await audit.log(actor["id"], "Заблокировал клиента", str(tg_id),
+                    f"На {body.days or 'неограниченно'} дней. {body.reason}", name)
+    return await _client_card(tg_id)
+
+
+@router.post("/clients/{tg_id}/unblock")
+async def client_unblock(tg_id: int, x_init_data: str = Header(default="")):
+    actor, _, name = await _staff(x_init_data, "manage_access")
+    await _target_for_restriction(actor["id"], tg_id)
+    await access_control.unblock(tg_id)
+    await audit.log(actor["id"], "Разблокировал клиента", str(tg_id), "", name)
+    return await _client_card(tg_id)
+
+
+@router.post("/clients/{tg_id}/mute")
+async def client_mute(tg_id: int, body: RestrictionBody, x_init_data: str = Header(default="")):
+    actor, _, name = await _staff(x_init_data, "manage_access")
+    await _target_for_restriction(actor["id"], tg_id)
+    if body.days is None:
+        raise HTTPException(status_code=400, detail="Для мута укажите количество дней")
+    await access_control.set_mute(tg_id, body.days)
+    await audit.log(actor["id"], "Ограничил сообщения клиента", str(tg_id), f"На {body.days} дней", name)
+    return await _client_card(tg_id)
+
+
+@router.post("/clients/{tg_id}/unmute")
+async def client_unmute(tg_id: int, x_init_data: str = Header(default="")):
+    actor, _, name = await _staff(x_init_data, "manage_access")
+    await _target_for_restriction(actor["id"], tg_id)
+    await access_control.unmute(tg_id)
+    await audit.log(actor["id"], "Снял мут клиента", str(tg_id), "", name)
     return await _client_card(tg_id)
 
 
@@ -232,7 +312,7 @@ async def expiring(days: int = 3, x_init_data: str = Header(default="")):
     items = sorted(await SubscriptionDAL.get_expiring_soon(days), key=lambda x: x[0].end_date)
     return {"items": [{"tg_id": u.user_id, "name": u.full_name or str(u.user_id), "username": u.username or "",
                        "plan": p.name, "end": s.end_date.strftime("%d.%m.%Y"),
-                       "days_left": max(math.ceil((s.end_date - datetime.now()).total_seconds() / 86400), 0)}
+                       "days_left": max(math.ceil((s.end_date - subscription_now()).total_seconds() / 86400), 0)}
                       for s, p, u in items[:100]]}
 
 
@@ -253,12 +333,13 @@ async def expiring_remind(tg_id: int, x_init_data: str = Header(default="")):
 @router.get("/finance")
 async def finance(x_init_data: str = Header(default="")):
     await _staff(x_init_data, "finance")
-    s = await AdminStatsDAL.finance_summary()
-    rows = (await AdminStatsDAL.income_rows())[:25]
+    income = await AdminStatsDAL.income_rows()  # один проход по платежам на весь запрос
+    s = await AdminStatsDAL.finance_summary(income)
+    rows = income[:25]
     return {
         "summary": {k: s[k] for k in ("today", "week", "month", "all", "count_month", "subs_month", "svc_month")},
         "by_method": [{"name": k, "v": v} for k, v in sorted(s["by_method"].items(), key=lambda x: -x[1])],
-        "chart": [{"d": d, "v": v} for d, v in await AdminStatsDAL.revenue_by_day(30)],
+        "chart": [{"d": d, "v": v} for d, v in await AdminStatsDAL.revenue_by_day(30, income)],
         "rows": [{"d": fmt_msk(r["when"], "%d.%m %H:%M"), "kind": r["kind"], "title": r["title"], "user": r["user"],
                   "amount": r["amount"], "cur": r["cur"]} for r in rows],
     }

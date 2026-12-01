@@ -73,6 +73,10 @@ class User(Base):
     created_at = Column(DateTime, server_default=func.now())
     is_active = Column(Boolean, default=True)
     language = Column(String(10), default="ru")
+    is_blocked = Column(Boolean, nullable=False, default=False, server_default="false")
+    blocked_until = Column(DateTime, nullable=True)  # naive UTC, NULL with is_blocked=True = permanent
+    block_reason = Column(Text, nullable=True)
+    muted_until = Column(DateTime, nullable=True)    # naive UTC; no channel ban
 
     subscriptions = relationship("Subscription", back_populates="user")
 
@@ -233,6 +237,10 @@ class RepairOrder(Base):
     status = Column(String, default="new")
     price = Column(Float, nullable=True)
     track_out = Column(String, nullable=True)  # трек СДЭК «обратно клиенту»
+    # Оплата: способ выставляет админ (youkassa / manual), статус pending/paid
+    payment_method = Column(String, nullable=True)
+    payment_status = Column(String, nullable=True)
+    payment_external_id = Column(String, nullable=True)
     created_at = Column(DateTime, nullable=False)
     updated_at = Column(DateTime, nullable=False)
 

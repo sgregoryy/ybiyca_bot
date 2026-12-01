@@ -1,6 +1,7 @@
 """Операции админки. Общий код для бота и мини-аппа: действие + уведомление клиента + запись в журнал."""
 import html
 import logging
+import math
 from datetime import datetime
 from typing import Optional, Tuple
 
@@ -39,27 +40,84 @@ async def _user(tg_id: int):
     return user
 
 
-async def grant_plan(bot: Bot, actor: int, tg_id: int, plan_id: int, actor_name: str = "") -> Tuple[datetime, str]:
+async def grant_plan(bot: Bot, actor: int, tg_id: int, plan_id: int, actor_name: str = "",
+                     days: Optional[int] = None) -> Tuple[datetime, str]:
+    """Выдать тариф бесплатно. days — свой срок подарка; без него берётся срок тарифа."""
+    if days is not None and not 1 <= days <= 3650:
+        raise OpError("Срок подарка должен быть от 1 до 3650 дней.")
     user = await _user(tg_id)
     plan = await TariffDAL.get_by_id(plan_id)
-    if not plan:
-        raise OpError("Тариф не найден.")
-    result = await SubscriptionDAL.create_subscription(user.id, plan.id, consume_promo=False)
+    if not plan or not plan.is_active:
+        raise OpError("Тариф не найден или отключён.")
+    try:
+        result = await SubscriptionDAL.create_subscription(user.id, plan.id, consume_promo=False, days=days)
+    except ValueError as e:
+        raise OpError(str(e))
     if not result:
         raise OpError("Не удалось выдать подписку.")
     sub, plan = result
-    channel = await ChannelDAL.get_by_id(plan.channel_id)
-    rows = []
-    if channel and channel.invite_link:
-        rows.append([InlineKeyboardButton(text="Открыть канал", url=channel.invite_link)])
+    rows = [[InlineKeyboardButton(text="🔑 Получить ссылку на канал", callback_data="inv:get")]]
     try:
         await bot.send_message(
             tg_id, f"🎁 Вам выдана подписка «{html.escape(plan.name)}».\nДействует до {sub.end_date.strftime('%d.%m.%Y')}.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
     except Exception as e:
         logger.error(f"Не удалось уведомить клиента о выдаче: {e}")
-    await audit.log(actor, "Выдал подписку", f"{tg_id}", f"{plan.name} до {sub.end_date:%d.%m.%Y}", actor_name)
+    term = f"{days} дн." if days else f"{plan.duration_days} дн. (по тарифу)"
+    await audit.log(actor, "Выдал подписку", f"{tg_id}", f"{plan.name}, {term}, до {sub.end_date:%d.%m.%Y}", actor_name)
     return sub.end_date, plan.name
+
+
+async def switch_plan(bot: Bot, actor: int, tg_id: int, plan_id: int,
+                      preserve_until: bool = True, actor_name: str = "") -> datetime:
+    """Switch tariff on same channel in one DB transaction, without removing access.
+
+    For another channel, revoke/grant is required since external Telegram bans cannot
+    be made atomic with the subscription update. No financial charge is created.
+    """
+    from sqlalchemy import select
+    from src.db.models import Subscription, TariffPlan
+    from src.utils.subscription_clock import subscription_now
+    from datetime import timedelta
+    user = await _user(tg_id)
+    new_plan = await TariffDAL.get_by_id(plan_id)
+    if not new_plan or not new_plan.is_active:
+        raise OpError("Тариф не найден или отключён.")
+    async with SubscriptionDAL.db.session() as session:
+        async with session.begin():
+            res = await session.execute(
+                select(Subscription, TariffPlan)
+                .join(TariffPlan, Subscription.plan_id == TariffPlan.id)
+                .where(Subscription.user_id == user.id,
+                       Subscription.is_active.is_(True),
+                       Subscription.end_date >= subscription_now())
+                .order_by(Subscription.id.desc())
+                .with_for_update(of=Subscription))
+            rows = res.all()
+            if not rows:
+                raise OpError("У клиента нет действующей подписки.")
+            matches = [(sub, plan) for sub, plan in rows if plan.channel_id == new_plan.channel_id]
+            if not matches:
+                raise OpError("Смена между каналами не поддерживается: сначала отзовите прежнюю подписку и выдайте новый тариф.")
+            sub, old_plan = matches[0]
+            if preserve_until:
+                new_until = sub.end_date
+            else:
+                new_until = (subscription_now() + timedelta(days=new_plan.duration_days)).replace(
+                    hour=23, minute=59, second=59, microsecond=0)
+            sub.plan_id = new_plan.id
+            sub.end_date = new_until
+            for other_sub, _ in matches[1:]:
+                other_sub.is_active = False
+    try:
+        await bot.send_message(tg_id,
+            f"Ваш тариф изменён с «{html.escape(old_plan.name)}» на «{html.escape(new_plan.name)}». "
+            f"Подписка действует до {new_until:%d.%m.%Y}.")
+    except Exception:
+        logger.warning("Не удалось уведомить клиента о смене тарифа %s", tg_id)
+    await audit.log(actor, "Сменил тариф", str(tg_id),
+                    f"{old_plan.name} → {new_plan.name}, до {new_until:%d.%m.%Y}", actor_name)
+    return new_until
 
 
 async def extend_days(bot: Bot, actor: int, tg_id: int, days: int, actor_name: str = "") -> datetime:
@@ -72,6 +130,7 @@ async def extend_days(bot: Bot, actor: int, tg_id: int, days: int, actor_name: s
     sub = await SubscriptionDAL.extend_subscription(data[0].id, days)
     if not sub:
         raise OpError("Не удалось продлить подписку.")
+    await SubscriptionDAL._allow_rejoin(data[0].user_id, data[1])
     try:
         await bot.send_message(tg_id, f"➕ Ваша подписка продлена на {days} дн.\nТеперь она действует до {sub.end_date.strftime('%d.%m.%Y')}.")
     except Exception as e:
@@ -80,20 +139,26 @@ async def extend_days(bot: Bot, actor: int, tg_id: int, days: int, actor_name: s
     return sub.end_date
 
 
-async def revoke(bot: Bot, actor: int, tg_id: int, actor_name: str = "") -> None:
-    data = await SubscriptionDAL.get_by_telegram_id(tg_id)
-    if not data:
+async def revoke(bot: Bot, actor: int, tg_id: int, actor_name: str = "") -> list:
+    """Отзывает ВСЕ активные подписки клиента и банит его в каналах без разбана.
+    Бан остаётся, иначе любая сохранённая ссылка на канал снова пустила бы человека внутрь;
+    он снимается автоматически при новой оплате или выдаче тарифа.
+    Возвращает список каналов, из которых не удалось убрать клиента."""
+    subs = await SubscriptionDAL.get_all_active_by_telegram_id(tg_id)
+    if not subs:
         raise OpError("У клиента нет активной подписки.")
-    sub, plan, _ = data
-    await SubscriptionDAL.deactivate_subscription(sub.id)
-    channel = await ChannelDAL.get_by_id(plan.channel_id)
-    if channel and channel.is_active:
-        try:  # как в cron: бан + разбан = удаление из канала без чёрного списка
-            await bot.ban_chat_member(chat_id=channel.channel_id, user_id=tg_id)
-            await bot.unban_chat_member(chat_id=channel.channel_id, user_id=tg_id, only_if_banned=True)
-        except Exception as e:
-            logger.error(f"Не удалось убрать {tg_id} из канала: {e}")
-    await audit.log(actor, "Отозвал подписку", f"{tg_id}", plan.name, actor_name)
+    failed = []
+    for sub, plan, _ in subs:
+        await SubscriptionDAL.deactivate_subscription(sub.id)
+        channel = await ChannelDAL.get_by_id(plan.channel_id)
+        if channel and channel.is_active:
+            try:
+                await bot.ban_chat_member(chat_id=channel.channel_id, user_id=tg_id)
+            except Exception as e:
+                logger.error(f"Не удалось убрать {tg_id} из канала {channel.channel_id}: {e}")
+                failed.append(channel.name)
+        await audit.log(actor, "Отозвал подписку", f"{tg_id}", plan.name, actor_name)
+    return failed
 
 
 async def remind_expiring(bot: Bot, actor: int, tg_id: int, plan_name: str, end_date: datetime, actor_name: str = "") -> bool:
@@ -130,7 +195,7 @@ async def repair_set_status(bot: Bot, actor: int, repair_id: int, code: str, act
 
 
 async def repair_set_price(bot: Bot, actor: int, repair_id: int, price: float, actor_name: str = ""):
-    if price < 0 or price > 10_000_000:
+    if not math.isfinite(price) or price < 0 or price > 10_000_000:
         raise OpError("Некорректная стоимость.")
     await _repair(repair_id)
     r = await RepairDAL.update(repair_id, price=price, status="approval")

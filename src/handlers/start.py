@@ -1,6 +1,7 @@
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from src.handlers.admin import load_sponsor_channel_data
 from src.keyboards.inline import SubscriptionKeyboard, WebAppKeyboard
 from src.db.DALS.tariff import TariffDAL
@@ -86,7 +87,8 @@ async def offer_plan_from_payload(message: Message, payload: str):
 
 
 @router.message(Command("start"))
-async def cmd_start(message: Message):
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()  # /start всегда выводит из любого режима ввода (промокод, email и т.д.)
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) > 1 else ""
     user = await UserDAL.get_or_create(
@@ -173,4 +175,4 @@ async def show_main_menu(message: Message):
     await message.answer(text, reply_markup=MainKeyboard.main_menu())
 
     if config.webapp.webhook_base_url.startswith("https://"):
-        await message.answer("👇 Тарифы, подписка и заявка на ремонт — в мини-аппе", reply_markup=WebAppKeyboard.open_app())
+        await message.answer("👇 Тарифы, подписка и заявка на ремонт — в мини-аппе", reply_markup=WebAppKeyboard.open_app())

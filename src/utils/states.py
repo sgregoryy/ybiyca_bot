@@ -60,6 +60,7 @@ class AdminStates(StatesGroup):
 
     waiting_for_user_query = State()
     waiting_for_ext_days = State()
+    waiting_for_gift_days = State()
 
     waiting_for_promo_code = State()
     waiting_for_promo_value = State()
@@ -71,3 +72,7 @@ class AdminStates(StatesGroup):
 
 class PromoStates(StatesGroup):
     waiting_code = State()
+
+
+# Тексты кнопок главного меню (reply-клавиатура): в состояниях ввода их нельзя принимать за введённый текст
+MENU_BUTTON_TEXTS = ("💼 Тарифы", "📺 Подписки", "📺 Подписка", "🧩 Услуги", "ℹ️ Информация")
